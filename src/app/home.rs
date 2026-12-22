@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use cpui::{IconName, Side, TableColumn, Ui};
+use cpui::{IconName, TableColumn, Ui};
 
 use crate::app::logic::{self, CheckItem, GlobalCheck, PathCache, VarView, join_path_items};
 use crate::app::ops::{Change, Effect};
@@ -1039,8 +1039,7 @@ impl RsenvApp {
         if let Some(err) = ed.error.clone() {
             ui.alert(&err).danger().icon(IconName::Error);
         }
-        ui.scroll().w_fill().h_fill().children(|ui| {
-            ui.column().w_fill().gap(12).children(|ui| {
+        ui.column().w_fill().gap(12).children(|ui| {
                 let label = if ed.enabled {
                     "已启用（写入注册表）"
                 } else {
@@ -1194,7 +1193,6 @@ impl RsenvApp {
                         self.apply_alt_act(ed, &name, &alts, a);
                     }
                 }
-            });
         });
         ui.separator();
         let mut save = false;
@@ -1374,10 +1372,8 @@ impl RsenvApp {
         };
         let title = if ed.original.is_some() { "编辑变量" } else { "添加变量" };
         let heading = format!("{title}（{}）", ed.scope.label());
-        ui.sheet("var-editor")
+        ui.dialog("var-editor")
             .title(heading)
-            .side(Side::Right)
-            .size(560)
             .children(|ui| {
                 self.var_editor_body(ui, &mut ed);
             });
@@ -1428,9 +1424,8 @@ impl RsenvApp {
         let t = ui.theme();
         let mut confirm = false;
         let mut cancel = false;
-        ui.sheet("path-check")
+        ui.dialog("path-check")
             .title("路径检测结果")
-            .size(640)
             .children(|ui| {
                 ui.text(format!("变量名: {}", st.name)).font_semibold();
                 if st.dup_removed > 0 {
@@ -1451,7 +1446,7 @@ impl RsenvApp {
                         m.selected = all;
                     }
                 }
-                ui.scroll().w_fill().h_fill().bordered().rounded(t.radius).p(8).children(|ui| {
+                ui.scroll().w_fill().h(200.0).bordered().rounded(t.radius).p(8).children(|ui| {
                     ui.column().w_fill().gap(6).children(|ui| {
                         for m in &mut st.missing {
                             ui.checkbox(&mut m.selected, &m.path);
@@ -1516,9 +1511,8 @@ impl RsenvApp {
         let t = ui.theme();
         let mut confirm = false;
         let mut cancel = false;
-        ui.sheet("path-diff")
+        ui.dialog("path-diff")
             .title("确认保存修改")
-            .size(600)
             .children(|ui| {
                 ui.text(format!(
                     "变量 \"{}\" 的路径修改：新增 {} 项，删除 {} 项",
@@ -1528,7 +1522,7 @@ impl RsenvApp {
                 .text_sm();
                 ui.scroll()
                     .w_fill()
-                    .h_fill()
+                    .h(220.0)
                     .bordered()
                     .rounded(t.radius)
                     .p(8)
@@ -1589,9 +1583,8 @@ impl RsenvApp {
         let t = ui.theme();
         let mut confirm = false;
         let mut cancel = false;
-        ui.sheet("global-check")
+        ui.dialog("global-check")
             .title("路径检测结果")
-            .size(680)
             .children(|ui| {
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.badge(format!("检测到 {} 个路径", st.check.total));
@@ -1614,7 +1607,7 @@ impl RsenvApp {
                     }
                     ui.scroll()
                         .w_fill()
-                        .h_fill()
+                        .h(220.0)
                         .bordered()
                         .rounded(t.radius)
                         .p(8)

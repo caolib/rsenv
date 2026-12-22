@@ -527,7 +527,7 @@ impl RsenvApp {
                     drop(el);
                 }
                 ToastTone::Success => {
-                    drop(el.success());
+                    drop(el.success().duration(std::time::Duration::from_millis(1500)));
                 }
                 ToastTone::Warning => {
                     drop(el.warning());
@@ -942,7 +942,7 @@ impl App for RsenvApp {
         self.apply_theme_if_needed(ui);
         self.handle_file_dialogs(ui);
         self.handle_dropped(ui);
-        ui.set_toast_position(ToastPosition::BottomLeft);
+        ui.set_toast_position(ToastPosition::BottomRight);
         if self.gate == Gate::Pending {
             let folder = backup::default_folder();
             self.start_initial_backup(folder);

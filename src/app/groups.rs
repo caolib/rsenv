@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use cpui::{IconName, Side, Ui};
+use cpui::{IconName, Ui};
 
 use crate::app::logic;
 use crate::app::ops::{Change, Effect};
@@ -334,10 +334,8 @@ impl RsenvApp {
             return;
         };
         let title = if dr.id.is_some() { "编辑变量组" } else { "添加变量组" };
-        ui.sheet("group-sheet")
+        ui.dialog("group-sheet")
             .title(title)
-            .side(Side::Right)
-            .size(520)
             .children(|ui| {
                 self.group_body(ui, &mut dr);
             });
@@ -354,8 +352,7 @@ impl RsenvApp {
         if let Some(err) = dr.error.clone() {
             ui.alert(&err).danger().icon(IconName::Error);
         }
-        ui.scroll().w_fill().h_fill().children(|ui| {
-            ui.column().w_fill().gap(12).children(|ui| {
+        ui.column().w_fill().gap(12).children(|ui| {
                 ui.field("组名").required().children(|ui| {
                     ui.text_input(&mut dr.name).placeholder("例如 Java 环境");
                 });
@@ -373,6 +370,32 @@ impl RsenvApp {
                             .placeholder("输入变量名，例如 JAVA_HOME")
                             .mono()
                             .submitted();
+                        let query = dr.var_input.trim().to_lowercase();
+                        if !query.is_empty() {
+                            let mut matches: Vec<String> = logic::merged_vars(&self.snap, &self.data, dr.scope)
+                                .into_iter()
+                                .map(|v| v.name)
+                                .filter(|n| {
+                                    n.to_lowercase().contains(&query)
+                                        && !dr.variables.iter().any(|x| x.eq_ignore_ascii_case(n))
+                                })
+                                .collect();
+                            matches.sort_by_key(|n| (!n.to_lowercase().starts_with(&query), n.to_lowercase()));
+                            matches.truncate(12);
+                            if !matches.is_empty() {
+                                let mut pick: Option<String> = None;
+                                ui.flow().w_fill().gap(6).mt(4).children(|ui| {
+                                    for name in &matches {
+                                        if ui.button(name).small().ghost().clicked() {
+                                            pick = Some(name.clone());
+                                        }
+                                    }
+                                });
+                                if let Some(name) = pick {
+                                    self.group_add_var(dr, Some(&name));
+                                }
+                            }
+                        }
                         let mut add_clicked = false;
                         let mut add_all_clicked = false;
                         ui.row().w_fill().gap(8).mt(4).children(|ui| {
@@ -416,7 +439,6 @@ impl RsenvApp {
                             dr.variables.remove(i);
                         }
                     });
-            });
         });
         ui.separator();
         let mut save = false;
@@ -498,10 +520,8 @@ impl RsenvApp {
             return;
         };
         let title = if dr.id.is_some() { "编辑方案" } else { "添加方案" };
-        ui.sheet("scheme-sheet")
+        ui.dialog("scheme-sheet")
             .title(format!("{title} - {}", group.name))
-            .side(Side::Right)
-            .size(560)
             .children(|ui| {
                 self.scheme_body(ui, &group, &mut dr);
             });
@@ -523,8 +543,7 @@ impl RsenvApp {
                 .warning()
                 .icon(IconName::Shield);
         }
-        ui.scroll().w_fill().h_fill().children(|ui| {
-            ui.column().w_fill().gap(12).children(|ui| {
+        ui.column().w_fill().gap(12).children(|ui| {
                 ui.field("方案名称").required().children(|ui| {
                     ui.text_input(&mut dr.name).placeholder("例如 开发环境");
                 });
@@ -549,7 +568,6 @@ impl RsenvApp {
                             }
                         });
                 }
-            });
         });
         ui.separator();
         let mut save = false;

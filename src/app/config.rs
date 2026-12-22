@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use cpui::{Color, FileDialog, IconName, Side, TableColumn, Ui};
+use cpui::{Color, FileDialog, IconName, TableColumn, Ui};
 use serde_json::Value;
 
 use crate::app::diff_view;
@@ -560,12 +560,10 @@ impl RsenvApp {
         let busy = self.tasks.applying;
         let mut confirm = false;
         let mut cancel = false;
-        ui.sheet("import")
+        ui.dialog("import")
             .title("导入备份")
-            .description(dr.path.display().to_string())
-            .side(Side::Right)
-            .size(620)
             .children(|ui| {
+                ui.text(dr.path.display().to_string()).text_sm().muted().truncate().w_fill();
                 ui.field("导入模式").children(|ui| {
                     ui.radio_group(&mut dr.mode).horizontal().children(|g| {
                         g.item(ImportMode::Overwrite, "覆盖");
@@ -612,7 +610,7 @@ impl RsenvApp {
                 } else {
                     ui.scroll()
                         .w_fill()
-                        .h_fill()
+                        .h(200.0)
                         .bordered()
                         .rounded(t.radius)
                         .p(8)
@@ -700,9 +698,8 @@ impl RsenvApp {
             return;
         };
         let mut close = false;
-        ui.sheet("backup-diff")
+        ui.dialog("backup-diff")
             .title(&st.title)
-            .size(720)
             .children(|ui| {
                 ui.text("Path 变量差异").font_semibold();
                 diff_view::path_diff_view(ui, &st.path_diffs, 160.0);
