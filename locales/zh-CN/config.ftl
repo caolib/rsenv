@@ -66,7 +66,6 @@ config-kind-other = 其他
 config-backup-summary = 系统 { $system } · 用户 { $user } · Path { $system_path } / { $user_path }
 config-diff = 差异
 config-import = 导入
-config-diff-title = 差异：{ $name }
 config-read-failed = 读取备份失败
 
 config-cleanup-title = 清理重复备份
@@ -92,9 +91,6 @@ config-import-confirm = 确认导入
 config-import-success-overwrite = 导入成功（覆盖）
 config-import-success-incremental = 导入成功（增量）
 
-config-diff-path = Path 变量差异
-config-diff-other = 其他差异
-config-diff-hint = 红色：当前移除或替换；绿色：备份新增或替换。
 config-close = 关闭
 config-select-all = 全选
 config-delete-selected = 删除选中（{ $count }）
@@ -105,3 +101,5 @@ config-delete-desc-many = 将 { $count } 个备份移入回收站？
 config-delete-confirm = 删除
 config-deleted = 已删除 { $count } 个备份
 config-delete-failed = 删除备份失败
+config-diff-left = 当前配置
+config-diff-right = 备份

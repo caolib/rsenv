@@ -66,7 +66,6 @@ config-kind-other = Other
 config-backup-summary = { $system } system · { $user } user · Path { $system_path } / { $user_path }
 config-diff = Diff
 config-import = Import
-config-diff-title = Diff: { $name }
 config-read-failed = Failed to read backup
 
 config-cleanup-title = Remove Duplicate Backups
@@ -92,9 +91,6 @@ config-import-confirm = Import
 config-import-success-overwrite = Import complete (overwrite)
 config-import-success-incremental = Import complete (incremental)
 
-config-diff-path = Path Variable Diff
-config-diff-other = Other Changes
-config-diff-hint = Red: removed or replaced in current. Green: added or replaced in backup.
 config-close = Close
 config-select-all = Select all
 config-delete-selected = Delete Selected ({ $count })
@@ -105,3 +101,5 @@ config-delete-desc-many = Move { $count } backups to the Recycle Bin?
 config-delete-confirm = Delete
 config-deleted = Deleted { $count } backups
 config-delete-failed = Failed to delete backups
+config-diff-left = Current
+config-diff-right = Backup

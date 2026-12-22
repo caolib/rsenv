@@ -1,20 +1,12 @@
-//! 差异视图：JSON 统一 diff 与 Path 变量逐项 diff。
+//! 差异视图：JSON 双栏 diff 与 Path 变量逐项 diff。
 //!
-//! 视觉参考 Winc：在卡片底色上叠一层很淡的新增/删除色作为行底色，改动字符再深一层，
-//! 左侧色条标出行的类型，同时显示旧/新行号。
+//! 参考 Winc 的配色：在卡片底色上叠一层很淡的新增/删除色作为行底色，改动字符再深一层，
+//! 左右两侧各有行号与色条。左侧为当前配置，右侧为备份内容。
 
 use cpui::{Align, Color, Ui};
 
 use crate::core::backup::PathVarDiff;
 use crate::core::diff::{DiffRow, PathStatus, RowKind};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LineKind {
-    Equal,
-    Add,
-    Remove,
-    Fold,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
@@ -22,12 +14,25 @@ pub struct Segment {
     pub highlight: bool,
 }
 
-pub struct ULine {
-    pub kind: LineKind,
-    pub text: String,
-    pub old_no: Option<usize>,
-    pub new_no: Option<usize>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellKind {
+    Equal,
+    Add,
+    Remove,
+}
+
+#[derive(Clone, Debug)]
+pub struct Cell {
+    pub no: usize,
     pub segments: Vec<Segment>,
+    pub kind: CellKind,
+}
+
+/// 双栏视图的一行：左右各一个单元格，或一条折叠提示。
+pub struct SplitRow {
+    pub fold: Option<usize>,
+    pub left: Option<Cell>,
+    pub right: Option<Cell>,
 }
 
 fn push_segment(segments: &mut Vec<Segment>, text: &str, highlight: bool) {
@@ -63,81 +68,93 @@ fn changed_segments(old: &str, new: &str, old_side: bool) -> Vec<Segment> {
     out
 }
 
-fn plain_line(
-    kind: LineKind,
-    text: String,
-    old_no: Option<usize>,
-    new_no: Option<usize>,
-) -> ULine {
-    let segments = vec![Segment {
-        text: text.clone(),
+fn plain_segments(text: &str) -> Vec<Segment> {
+    vec![Segment {
+        text: text.to_string(),
         highlight: false,
-    }];
-    ULine {
+    }]
+}
+
+fn plain_cell(no: usize, text: &str, kind: CellKind) -> Cell {
+    Cell {
+        no,
+        segments: plain_segments(text),
         kind,
-        text,
-        old_no,
-        new_no,
-        segments,
     }
 }
 
-/// 把分栏 DiffRow 转为统一视图的显示行（Modify 拆成 -/+ 两行）。
-pub fn unified_rows(rows: &[DiffRow]) -> Vec<ULine> {
+/// 将行级 diff 转为左右两栏的显示行。
+pub fn split_rows(rows: &[DiffRow]) -> Vec<SplitRow> {
     let mut out = Vec::new();
     for r in rows {
         match r.kind {
             RowKind::Equal => {
-                if let Some((no, s)) = &r.right {
-                    let old_no = r.left.as_ref().map(|(n, _)| *n);
-                    out.push(plain_line(LineKind::Equal, s.clone(), old_no, Some(*no)));
-                }
+                let left = r
+                    .left
+                    .as_ref()
+                    .map(|(no, s)| plain_cell(*no, s, CellKind::Equal));
+                let right = r
+                    .right
+                    .as_ref()
+                    .map(|(no, s)| plain_cell(*no, s, CellKind::Equal));
+                out.push(SplitRow {
+                    fold: None,
+                    left,
+                    right,
+                });
             }
             RowKind::Add => {
-                if let Some((no, s)) = &r.right {
-                    out.push(plain_line(LineKind::Add, s.clone(), None, Some(*no)));
-                }
+                let right = r
+                    .right
+                    .as_ref()
+                    .map(|(no, s)| plain_cell(*no, s, CellKind::Add));
+                out.push(SplitRow {
+                    fold: None,
+                    left: None,
+                    right,
+                });
             }
             RowKind::Remove => {
-                if let Some((no, s)) = &r.left {
-                    out.push(plain_line(LineKind::Remove, s.clone(), Some(*no), None));
-                }
+                let left = r
+                    .left
+                    .as_ref()
+                    .map(|(no, s)| plain_cell(*no, s, CellKind::Remove));
+                out.push(SplitRow {
+                    fold: None,
+                    left,
+                    right: None,
+                });
             }
-            RowKind::Modify => {
-                match (&r.left, &r.right) {
-                    (Some((no, old)), Some((new_no, new))) => {
-                        let old_segments = changed_segments(old, new, true);
-                        out.push(ULine {
-                            kind: LineKind::Remove,
-                            text: old.clone(),
-                            old_no: Some(*no),
-                            new_no: None,
-                            segments: old_segments,
-                        });
-                        let new_segments = changed_segments(old, new, false);
-                        out.push(ULine {
-                            kind: LineKind::Add,
-                            text: new.clone(),
-                            old_no: None,
-                            new_no: Some(*new_no),
-                            segments: new_segments,
-                        });
-                    }
-                    (Some((no, old)), None) => {
-                        out.push(plain_line(LineKind::Remove, old.clone(), Some(*no), None));
-                    }
-                    (None, Some((no, new))) => {
-                        out.push(plain_line(LineKind::Add, new.clone(), None, Some(*no)));
-                    }
-                    (None, None) => {}
-                }
-            }
-            RowKind::Fold => out.push(ULine {
-                kind: LineKind::Fold,
-                text: crate::t!("app-diff-folded", count = r.folded),
-                old_no: None,
-                new_no: None,
-                segments: Vec::new(),
+            RowKind::Modify => match (&r.left, &r.right) {
+                (Some((old_no, old)), Some((new_no, new))) => out.push(SplitRow {
+                    fold: None,
+                    left: Some(Cell {
+                        no: *old_no,
+                        segments: changed_segments(old, new, true),
+                        kind: CellKind::Remove,
+                    }),
+                    right: Some(Cell {
+                        no: *new_no,
+                        segments: changed_segments(old, new, false),
+                        kind: CellKind::Add,
+                    }),
+                }),
+                (Some((old_no, old)), None) => out.push(SplitRow {
+                    fold: None,
+                    left: Some(plain_cell(*old_no, old, CellKind::Remove)),
+                    right: None,
+                }),
+                (None, Some((new_no, new))) => out.push(SplitRow {
+                    fold: None,
+                    left: None,
+                    right: Some(plain_cell(*new_no, new, CellKind::Add)),
+                }),
+                (None, None) => {}
+            },
+            RowKind::Fold => out.push(SplitRow {
+                fold: Some(r.folded),
+                left: None,
+                right: None,
             }),
         }
     }
@@ -154,97 +171,183 @@ fn shades(card: Color, color: Color, dark: bool) -> (Color, Color, Color) {
     (card.mix(color, line), card.mix(color, word), card.mix(color, edge))
 }
 
-/// 虚拟列表渲染统一 diff。
-pub fn diff_view(ui: &mut Ui<'_>, rows: &[DiffRow], height: f32) {
+enum ViewRow {
+    Line(usize),
+    Fold { start: usize, count: usize },
+}
+
+fn is_unchanged(row: &SplitRow) -> bool {
+    row.fold.is_none()
+        && matches!(row.left.as_ref(), Some(c) if c.kind == CellKind::Equal)
+        && matches!(row.right.as_ref(), Some(c) if c.kind == CellKind::Equal)
+}
+
+/// 虚拟列表渲染双栏 diff；连续未变化行默认折叠，点击折叠行展开。
+pub fn diff_view(ui: &mut Ui<'_>, rows: &[DiffRow], height: f32, expanded: &mut std::collections::HashSet<usize>) {
     let t = ui.theme();
-    let lines = unified_rows(rows);
+    let lines = split_rows(rows);
     if lines.is_empty() {
         ui.text(crate::t!("app-diff-none")).muted().text_sm();
         return;
+    }
+    let mut view: Vec<ViewRow> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if is_unchanged(&lines[i]) {
+            let start = i;
+            while i < lines.len() && is_unchanged(&lines[i]) {
+                i += 1;
+            }
+            if expanded.contains(&start) {
+                for idx in start..i {
+                    view.push(ViewRow::Line(idx));
+                }
+            } else {
+                view.push(ViewRow::Fold {
+                    start,
+                    count: i - start,
+                });
+            }
+        } else {
+            view.push(ViewRow::Line(i));
+            i += 1;
+        }
     }
     let dark = t.is_dark();
     let card = t.surface;
     let (add_line, add_word, add_edge) = shades(card, t.success, dark);
     let (del_line, del_word, del_edge) = shades(card, t.danger, dark);
-    let none_edge = Color::hex(0).alpha(0.0);
-    let n = lines.len();
+    let n = view.len();
+    let mut toggle: Option<usize> = None;
     ui.list(n)
-        .row_height(22)
+        .estimated_row_height(22)
         .h(height)
         .bordered()
         .rounded_md()
-        .show(|ui, i| {
-            let l = &lines[i];
-            if l.kind == LineKind::Fold {
-                ui.row()
+        .show(|ui, i| match &view[i] {
+            ViewRow::Fold { start, count } => {
+                let ((), resp) = ui
+                    .row()
                     .w_fill()
-                    .h_fill()
+                    .min_h(22)
                     .px(8)
                     .gap(6)
                     .items_center()
                     .bg(t.muted)
-                    .children(|ui| {
-                        ui.text("⋯").mono().text_sm().muted();
-                        ui.text(&l.text).text_sm().muted();
+                    .hover(|s| s.bg(t.border))
+                    .children_with_response(|ui| {
+                        ui.icon(cpui::IconName::ChevronRight)
+                            .size(14)
+                            .text_color(t.muted_foreground);
+                        ui.text(crate::t!("app-diff-folded", count = *count))
+                            .text_sm()
+                            .muted();
                     });
-                return;
+                if resp.clicked() {
+                    toggle = Some(*start);
+                }
             }
-            let (line_bg, word_bg, edge, sign, sign_color) = match l.kind {
-                LineKind::Add => (Some(add_line), Some(add_word), add_edge, "+", t.success),
-                LineKind::Remove => (Some(del_line), Some(del_word), del_edge, "-", t.danger),
-                _ => (None, None, none_edge, " ", t.muted_foreground),
-            };
-            let text_color = t.foreground;
-            let old_no = l.old_no.map(|n| n.to_string()).unwrap_or_default();
-            let new_no = l.new_no.map(|n| n.to_string()).unwrap_or_default();
-            let row = ui.row().w_fill().h_fill().items_center();
-            let row = match line_bg {
-                Some(bg) => row.bg(bg),
-                None => row,
-            };
-            row.children(|ui| {
-                ui.column().w(3).h_fill().bg(edge);
-                ui.text(old_no)
-                    .mono()
-                    .text_sm()
-                    .tabular_nums(true)
-                    .text_color(t.muted_foreground)
-                    .text_align(Align::End)
-                    .w(34);
-                ui.text(new_no)
-                    .mono()
-                    .text_sm()
-                    .tabular_nums(true)
-                    .text_color(t.muted_foreground)
-                    .text_align(Align::End)
-                    .w(34);
-                ui.text(sign)
-                    .mono()
-                    .text_sm()
-                    .font_bold()
-                    .text_color(sign_color)
-                    .text_align(Align::Center)
-                    .w(18);
-                ui.rich_text::<()>(|r| {
-                    for seg in &l.segments {
-                        let run = r.text(&seg.text).mono().text_color(text_color);
-                        if seg.highlight {
-                            if let Some(wb) = word_bg {
-                                drop(run.bg(wb));
-                            } else {
-                                drop(run);
-                            }
-                        } else {
-                            drop(run);
+            ViewRow::Line(idx) => {
+                let r = &lines[*idx];
+                let left_active = matches!(r.left.as_ref(), Some(c) if c.kind == CellKind::Remove);
+                let right_active = matches!(r.right.as_ref(), Some(c) if c.kind == CellKind::Add);
+                let row = ui.row().w_fill().min_h(22).items_center();
+                row.children(|ui| {
+                    let left_row = ui
+                        .row()
+                        .w(cpui::Sizing::Grow(1.0))
+                        .min_w(0.0)
+                        .min_h(22)
+                        .items_center()
+                        .overflow_hidden();
+                    let left_row = if left_active { left_row.bg(del_line) } else { left_row };
+                    left_row.children(|ui| {
+                        ui.column()
+                            .w(3)
+                            .self_stretch()
+                            .bg(if left_active { del_edge } else { Color::hex(0).alpha(0.0) });
+                        if let Some(c) = r.left.as_ref() {
+                            let no = c.no.to_string();
+                            ui.text(no)
+                                .mono()
+                                .text_sm()
+                                .tabular_nums(true)
+                                .text_color(t.muted_foreground)
+                                .text_align(Align::End)
+                                .w(28);
+                            ui.text(if left_active { "-" } else { " " })
+                                .mono()
+                                .text_sm()
+                                .font_bold()
+                                .text_color(if left_active { t.danger } else { t.muted_foreground })
+                                .text_align(Align::Center)
+                                .w(16);
+                            ui.rich_text::<()>(|rt| {
+                                for seg in &c.segments {
+                                    let run = rt.text(&seg.text).mono().text_color(t.foreground);
+                                    if seg.highlight {
+                                        drop(run.bg(del_word));
+                                    } else {
+                                        drop(run);
+                                    }
+                                }
+                            })
+                            .text_sm()
+                            .selectable()
+                            .w_fill();
                         }
-                    }
-                })
-                .text_sm()
-                .truncate()
-                .selectable()
-                .w_fill();
-            });
+                    });
+                    ui.column().w(1).self_stretch().bg(t.border);
+                    let right_row = ui
+                        .row()
+                        .w(cpui::Sizing::Grow(1.0))
+                        .min_w(0.0)
+                        .min_h(22)
+                        .items_center()
+                        .overflow_hidden();
+                    let right_row = if right_active { right_row.bg(add_line) } else { right_row };
+                    right_row.children(|ui| {
+                        ui.column()
+                            .w(3)
+                            .self_stretch()
+                            .bg(if right_active { add_edge } else { Color::hex(0).alpha(0.0) });
+                        if let Some(c) = r.right.as_ref() {
+                            let no = c.no.to_string();
+                            ui.text(no)
+                                .mono()
+                                .text_sm()
+                                .tabular_nums(true)
+                                .text_color(t.muted_foreground)
+                                .text_align(Align::End)
+                                .w(28);
+                            ui.text(if right_active { "+" } else { " " })
+                                .mono()
+                                .text_sm()
+                                .font_bold()
+                                .text_color(if right_active { t.success } else { t.muted_foreground })
+                                .text_align(Align::Center)
+                                .w(16);
+                            ui.rich_text::<()>(|rt| {
+                                for seg in &c.segments {
+                                    let run = rt.text(&seg.text).mono().text_color(t.foreground);
+                                    if seg.highlight {
+                                        drop(run.bg(add_word));
+                                    } else {
+                                        drop(run);
+                                    }
+                                }
+                            })
+                            .text_sm()
+                            .selectable()
+                            .w_fill();
+                        }
+                    });
+                });
+            }
         });
+    if let Some(start) = toggle {
+        expanded.insert(start);
+    }
 }
 
 fn path_row(
@@ -266,13 +369,13 @@ fn path_row(
         }
         PathStatus::Unchanged => (None, Color::hex(0).alpha(0.0), " ", t.muted_foreground, t.muted_foreground),
     };
-    let row = ui.row().w_fill().items_center().rounded(t.radius_sm);
+    let row = ui.row().w_fill().min_h(22).items_center().rounded(t.radius_sm);
     let row = match bg {
         Some(bg) => row.bg(bg),
         None => row,
     };
     row.children(|ui| {
-        ui.column().w(3).min_h(22).bg(edge);
+        ui.column().w(3).self_stretch().bg(edge);
         ui.text(sign)
             .mono()
             .text_sm()
@@ -284,7 +387,6 @@ fn path_row(
             .mono()
             .text_sm()
             .selectable()
-            .truncate()
             .text_color(text_color)
             .w_fill();
     });
@@ -343,17 +445,20 @@ mod tests {
     use crate::core::diff::diff_lines;
 
     #[test]
-    fn unified_rows_keep_lines_and_marks() {
+    fn split_rows_align_modified_lines() {
         let d = diff_lines("a = 1\nb = 2", "a = 2\nb = 2");
-        let rows = unified_rows(&d.rows);
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].kind, LineKind::Remove);
-        assert_eq!(rows[0].old_no, Some(1));
-        assert!(rows[0].segments.iter().any(|s| s.highlight && s.text.contains('1')));
-        assert_eq!(rows[1].kind, LineKind::Add);
-        assert_eq!(rows[1].new_no, Some(1));
-        assert!(rows[1].segments.iter().any(|s| s.highlight && s.text.contains('2')));
-        assert_eq!(rows[2].kind, LineKind::Equal);
-        assert_eq!((rows[2].old_no, rows[2].new_no), (Some(2), Some(2)));
+        let rows = split_rows(&d.rows);
+        assert_eq!(rows.len(), 2);
+        let left = rows[0].left.as_ref().unwrap();
+        let right = rows[0].right.as_ref().unwrap();
+        assert_eq!((left.no, right.no), (1, 1));
+        assert_eq!(left.kind, CellKind::Remove);
+        assert_eq!(right.kind, CellKind::Add);
+        assert!(left.segments.iter().any(|s| s.highlight && s.text.contains('1')));
+        assert!(right.segments.iter().any(|s| s.highlight && s.text.contains('2')));
+        let equal = &rows[1];
+        assert_eq!(equal.left.as_ref().unwrap().kind, CellKind::Equal);
+        assert_eq!(equal.right.as_ref().unwrap().kind, CellKind::Equal);
+        assert_eq!(equal.right.as_ref().unwrap().no, 2);
     }
 }

@@ -1,5 +1,6 @@
 //! 配置页：界面、敏感字段、导出位置、备份列表、导入与差异。
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use cpui::{Color, FileDialog, IconName, TableColumn, Ui};
@@ -22,9 +23,10 @@ pub struct PendingImport {
 }
 
 pub struct BackupDiffState {
-    pub title: String,
     pub path_diffs: Vec<backup::PathVarDiff>,
     pub json_rows: Vec<DiffRow>,
+    /// 已展开的未变化行块（折叠块起始下标）
+    pub expanded: HashSet<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -611,13 +613,12 @@ impl RsenvApp {
                     &backup::without_path_vars(&cur),
                     &backup::without_path_vars(&bv),
                 )
-                .folded(3);
+                .rows;
                 self.backup_diff = Some(BackupDiffState {
-                    title: crate::t!("config-diff-title", name = b.name.clone()),
                     path_diffs,
                     json_rows,
+                    expanded: HashSet::new(),
                 });
-                self.pending_effects.push(Effect::OpenDialog("backup-diff"));
             }
             Err(e) => self.toast(ToastTone::Danger, crate::t!("config-read-failed"), Some(format!("{e:#}"))),
         }
@@ -846,31 +847,51 @@ impl RsenvApp {
     }
 
     fn backup_diff_sheet(&mut self, ui: &mut Ui<'_>) {
-        let Some(st) = self.backup_diff.take() else {
+        let Some(mut st) = self.backup_diff.take() else {
             return;
         };
-        let mut close = false;
-        ui.dialog("backup-diff")
-            .title(&st.title)
+        let t = ui.theme();
+        let mut close = ui.key_pressed(cpui::Key::Escape);
+        let (_, win_h) = ui.window_size();
+        let has_path = !st.path_diffs.is_empty();
+        let pad = 16.0;
+        let gap = 10.0;
+        let close_h = 32.0;
+        let label_h = 18.0;
+        let inner_h = win_h - pad * 2.0;
+        let path_h = if has_path {
+            (win_h * 0.22).clamp(80.0, 200.0)
+        } else {
+            0.0
+        };
+        let gaps = if has_path { gap * 3.0 } else { gap * 2.0 };
+        let json_h = (inner_h - close_h - label_h - path_h - gaps).max(120.0);
+        ui.overlay(cpui::Place::Fill)
+            .bg(t.surface)
+            .p(pad)
+            .gap(gap)
             .children(|ui| {
-                ui.text(crate::t!("config-diff-path")).font_semibold();
-                diff_view::path_diff_view(ui, &st.path_diffs, 160.0);
-                ui.text(crate::t!("config-diff-other")).font_semibold();
-                diff_view::diff_view(ui, &st.json_rows, 300.0);
-                ui.text(crate::t!("config-diff-hint"))
-                    .text_sm()
-                    .muted();
+                if has_path {
+                    diff_view::path_diff_view(ui, &st.path_diffs, path_h);
+                }
+                ui.row().w_fill().gap(0).children(|ui| {
+                    ui.text(crate::t!("config-diff-left"))
+                        .text_sm()
+                        .muted()
+                        .w(cpui::Sizing::Grow(1.0));
+                    ui.text(crate::t!("config-diff-right"))
+                        .text_sm()
+                        .muted()
+                        .w(cpui::Sizing::Grow(1.0));
+                });
+                diff_view::diff_view(ui, &st.json_rows, json_h, &mut st.expanded);
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
                     if ui.button(crate::t!("config-close")).primary().clicked() {
                         close = true;
                     }
                 });
             });
-        let open_after = self.pending_open("backup-diff") || ui.is_dialog_open("backup-diff");
-        let dismissed = ui.dialog_dismissed("backup-diff");
-        if close || dismissed {
-            ui.close_dialog("backup-diff");
-        } else if open_after {
+        if !close {
             self.backup_diff = Some(st);
         }
     }
