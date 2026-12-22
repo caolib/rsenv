@@ -1,7 +1,6 @@
 # rsenv — Rust + CPUI 重构规划
 
-基于 `C:\code\Vue\utools-projs\env-manager`（Vue 3 + ZTools 插件，v0.9.0）重构为独立 Windows 桌面应用。
-范围：完整桌面应用，功能对齐现有插件，不依赖 uTools/ZTools。
+rsenv 是 Windows 环境变量管理桌面应用。
 
 ## 技术选型
 
@@ -45,7 +44,7 @@ C:\code\rust\rsenv
 - **提权**：不用 PowerShell 脚本。同一 exe 的 `--elevated apply <临时JSON>` 子命令经 `ShellExecuteExW("runas")` 启动，批量操作只弹一次 UAC；用户取消按 `ERROR_CANCELLED(1223)` 识别。
 - **生效**：写入后广播 `WM_SETTINGCHANGE("Environment")`（旧版缺失），提权 helper 内也广播。
 - **持久化**：`%APPDATA%\rsenv\*.json`（settings/groups/alternatives/disabled/panels/ui-state），键名重新设计；旧数据通过导出备份 JSON 导入迁移。
-- **UI**：搜索框放应用内（旧版依赖 uTools 子输入框）；长列表用 `ui.list` 虚拟化；动态项用 `ui.key`；`ui` 回调中不做副作用（cpui 一帧可能运行两次）；Windows 使用系统标题栏（CPUI 自绘标题栏暂不支持 Windows）。
+- **UI**：搜索框放应用内；长列表用 `ui.list` 虚拟化；动态项用 `ui.key`；`ui` 回调中不做副作用（cpui 一帧可能运行两次）；自定义无边框标题栏。
 - **修复项**：Path 变量判定统一一处规则；GroupView 系统方案也走提权；覆盖导入保持现语义并标注为"只覆盖、不删除多余项"。
 
 ## 里程碑
