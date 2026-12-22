@@ -32,7 +32,7 @@ pub enum ApplyError {
 impl fmt::Display for ApplyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ApplyError::Cancelled => f.write_str("操作已取消：用户拒绝了 UAC 授权"),
+            ApplyError::Cancelled => f.write_str(crate::t!("core-uac-cancelled")),
             ApplyError::Failed(m) => f.write_str(m),
         }
     }
@@ -93,7 +93,8 @@ pub fn run_elevated(ops: &[EnvOp]) -> Result<(), ApplyError> {
     let json = serde_json::to_vec(ops).map_err(|e| ApplyError::Failed(e.to_string()))?;
     let hash = sha256_hex(&json);
     let path = temp_file();
-    std::fs::write(&path, &json).map_err(|e| ApplyError::Failed(format!("写入临时文件失败: {e}")))?;
+    std::fs::write(&path, &json)
+        .map_err(|e| ApplyError::Failed(crate::t!("core-temp-write-failed", error = e.to_string())))?;
     let result = launch_and_wait(&path, &hash);
     let err_path = err_file(&path);
     let detail = std::fs::read_to_string(&err_path).ok();
@@ -102,15 +103,16 @@ pub fn run_elevated(ops: &[EnvOp]) -> Result<(), ApplyError> {
     match result {
         Ok(0) => Ok(()),
         Ok(code) => Err(ApplyError::Failed(match detail {
-            Some(d) if !d.trim().is_empty() => format!("提权执行失败: {}", d.trim()),
-            _ => format!("提权执行失败，退出码: {code}"),
+            Some(d) if !d.trim().is_empty() => crate::t!("core-elevate-failed-detail", detail = d.trim()),
+            _ => crate::t!("core-elevate-failed-code", code = code),
         })),
         Err(e) => Err(e),
     }
 }
 
 fn launch_and_wait(path: &Path, hash: &str) -> Result<u32, ApplyError> {
-    let exe = std::env::current_exe().map_err(|e| ApplyError::Failed(format!("获取程序路径失败: {e}")))?;
+    let exe = std::env::current_exe()
+        .map_err(|e| ApplyError::Failed(crate::t!("core-exe-path-failed", error = e.to_string())))?;
     let exe_w = wide(&exe);
     let verb = wide("runas");
     let params = wide(format!("{HELPER_FLAG} \"{}\" {hash}", path.display()));
@@ -127,21 +129,21 @@ fn launch_and_wait(path: &Path, hash: &str) -> Result<u32, ApplyError> {
             return Err(if code == ERROR_CANCELLED {
                 ApplyError::Cancelled
             } else {
-                ApplyError::Failed(format!("启动提权进程失败，错误码: {code}"))
+                ApplyError::Failed(crate::t!("core-elevate-launch-failed", code = code))
             });
         }
         if info.hProcess.is_null() {
-            return Err(ApplyError::Failed("未获得提权进程句柄".into()));
+            return Err(ApplyError::Failed(crate::t!("core-elevate-no-handle").into()));
         }
         let wait = WaitForSingleObject(info.hProcess, TIMEOUT_MS);
         let mut code = 1u32;
         let got = GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
         if wait != WAIT_OBJECT_0 {
-            return Err(ApplyError::Failed("提权进程超时".into()));
+            return Err(ApplyError::Failed(crate::t!("core-elevate-timeout").into()));
         }
         if got == 0 {
-            return Err(ApplyError::Failed("无法获取提权进程退出码".into()));
+            return Err(ApplyError::Failed(crate::t!("core-elevate-no-exit-code").into()));
         }
         Ok(code)
     }
@@ -159,14 +161,14 @@ pub fn helper_main(args: &[String]) -> i32 {
     };
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
-        Err(e) => return fail(3, format!("读取操作文件失败: {e}")),
+        Err(e) => return fail(3, crate::t!("core-helper-read-failed", error = e.to_string())),
     };
     if !sha256_hex(&bytes).eq_ignore_ascii_case(hash) {
-        return fail(4, "操作文件校验失败，已拒绝执行".into());
+        return fail(4, crate::t!("core-helper-hash-mismatch").into());
     }
     let ops: Vec<EnvOp> = match serde_json::from_slice(&bytes) {
         Ok(o) => o,
-        Err(e) => return fail(5, format!("解析操作文件失败: {e}")),
+        Err(e) => return fail(5, crate::t!("core-helper-parse-failed", error = e.to_string())),
     };
     match registry::apply_direct(Scope::System, &ops) {
         Ok(()) => {

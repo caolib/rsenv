@@ -97,7 +97,10 @@ impl RsenvApp {
         ui.scroll().fill().p(20).children(|ui| {
             ui.column().w_fill().gap(12).children(|ui| {
                 if let Some(err) = self.snap_err.clone() {
-                    ui.alert(&err).danger().title("读取环境变量失败").icon(IconName::Error);
+                    ui.alert(&err)
+                        .danger()
+                        .title(crate::t!("home-load-failed"))
+                        .icon(IconName::Error);
                 }
                 let snap = self.snap.clone();
                 let data = self.data.clone();
@@ -234,17 +237,22 @@ impl RsenvApp {
                             .icon_only()
                             .ghost()
                             .small()
-                            .tooltip(if expanded { "折叠" } else { "展开" })
+                            .tooltip(if expanded {
+                                crate::t!("home-collapse")
+                            } else {
+                                crate::t!("home-expand")
+                            })
                             .clicked()
                         {
                             toggle = true;
                         }
-                        ui.text(format!("{} Path 变量", scope.label())).font_semibold();
-                        ui.badge(format!("{path_count} 条路径"));
+                        ui.text(crate::t!("home-path-panel-title", scope = scope.label()))
+                            .font_semibold();
+                        ui.badge(crate::t!("home-path-count", count = path_count));
                         ui.spacer();
                         if single && dirty {
                             if ui
-                                .button("路径检测")
+                                .button(crate::t!("home-check-paths"))
                                 .icon(IconName::FileSearch)
                                 .small()
                                 .clicked()
@@ -252,17 +260,38 @@ impl RsenvApp {
                                 check = true;
                             }
                         }
-                        if ui.button("添加路径").icon(IconName::Plus).small().clicked() {
+                        if ui
+                            .button(crate::t!("home-add-path"))
+                            .icon(IconName::Plus)
+                            .small()
+                            .clicked()
+                        {
                             add = true;
                         }
                         if single && dirty {
-                            if ui.button("差异").icon(IconName::FileDiff).small().clicked() {
+                            if ui
+                                .button(crate::t!("home-diff"))
+                                .icon(IconName::FileDiff)
+                                .small()
+                                .clicked()
+                            {
                                 diff = true;
                             }
-                            if ui.button("取消").icon(IconName::Undo).small().clicked() {
+                            if ui
+                                .button(crate::t!("home-cancel"))
+                                .icon(IconName::Undo)
+                                .small()
+                                .clicked()
+                            {
                                 cancel = true;
                             }
-                            if ui.button("保存").icon(IconName::Save).primary().small().clicked() {
+                            if ui
+                                .button(crate::t!("home-save"))
+                                .icon(IconName::Save)
+                                .primary()
+                                .small()
+                                .clicked()
+                            {
                                 save = true;
                             }
                         }
@@ -274,9 +303,9 @@ impl RsenvApp {
                 ui.reveal(("path-body", scope), open_now).children(|ui, _shown| {
                     if vars.is_empty() {
                         let msg = if q.is_empty() {
-                            format!("未找到{} Path 变量", scope.label())
+                            crate::t!("home-path-empty", scope = scope.label())
                         } else {
-                            "未找到匹配的 Path 变量".to_string()
+                            crate::t!("home-path-no-match").to_string()
                         };
                         ui.text(msg).muted().text_sm();
                     } else {
@@ -391,7 +420,11 @@ impl RsenvApp {
                             .icon_only()
                             .ghost()
                             .small()
-                            .tooltip(if open { "折叠" } else { "展开" })
+                            .tooltip(if open {
+                                crate::t!("home-collapse")
+                            } else {
+                                crate::t!("home-expand")
+                            })
                             .clicked()
                         {
                             toggle_open = true;
@@ -401,33 +434,54 @@ impl RsenvApp {
                         } else {
                             ui.text(&v.name).font_semibold().mono();
                         }
-                        ui.badge(format!("{} 条路径", len));
+                        ui.badge(crate::t!("home-path-count", count = len));
                         if v.disabled {
-                            ui.badge("已禁用").warning();
+                            ui.badge(crate::t!("home-disabled")).warning();
                         }
                         if dirty {
-                            ui.badge("已修改").warning();
+                            ui.badge(crate::t!("home-modified")).warning();
                         }
                         ui.spacer();
                         if ui
-                            .button("路径检测")
+                            .button(crate::t!("home-check-paths"))
                             .icon(IconName::FileSearch)
                             .small()
                             .clicked()
                         {
                             check = true;
                         }
-                        if ui.button("添加路径").icon(IconName::Plus).small().clicked() {
+                        if ui
+                            .button(crate::t!("home-add-path"))
+                            .icon(IconName::Plus)
+                            .small()
+                            .clicked()
+                        {
                             add = true;
                         }
                         if dirty {
-                            if ui.button("差异").icon(IconName::FileDiff).small().clicked() {
+                            if ui
+                                .button(crate::t!("home-diff"))
+                                .icon(IconName::FileDiff)
+                                .small()
+                                .clicked()
+                            {
                                 diff = true;
                             }
-                            if ui.button("取消").icon(IconName::Undo).small().clicked() {
+                            if ui
+                                .button(crate::t!("home-cancel"))
+                                .icon(IconName::Undo)
+                                .small()
+                                .clicked()
+                            {
                                 cancel = true;
                             }
-                            if ui.button("保存").icon(IconName::Save).primary().small().clicked() {
+                            if ui
+                                .button(crate::t!("home-save"))
+                                .icon(IconName::Save)
+                                .primary()
+                                .small()
+                                .clicked()
+                            {
                                 save = true;
                             }
                         }
@@ -468,7 +522,7 @@ impl RsenvApp {
         let t = ui.theme();
         let n = self.path_edits.get(key).map_or(0, Vec::len);
         if n == 0 {
-            ui.text("路径列表为空，请点击「添加路径」").muted().text_sm();
+            ui.text(crate::t!("home-path-list-empty")).muted().text_sm();
             return;
         }
         let mut acts: Vec<PathRowAct> = Vec::new();
@@ -498,14 +552,14 @@ impl RsenvApp {
                         ui.text_input(&mut items[i])
                             .mono()
                             .small()
-                            .placeholder("输入路径");
+                            .placeholder(crate::t!("home-path-placeholder"));
                         if ui
                             .button("")
                             .icon(IconName::FolderOpen)
                             .icon_only()
                             .ghost()
                             .small()
-                            .tooltip("打开目录")
+                            .tooltip(crate::t!("home-open-dir"))
                             .disabled(kind == PathKind::Missing)
                             .clicked()
                         {
@@ -517,7 +571,7 @@ impl RsenvApp {
                             .icon_only()
                             .ghost()
                             .small()
-                            .tooltip("在下方插入路径")
+                            .tooltip(crate::t!("home-insert-path"))
                             .clicked()
                         {
                             acts.push(PathRowAct::Insert(i));
@@ -528,7 +582,7 @@ impl RsenvApp {
                             .icon_only()
                             .ghost()
                             .small()
-                            .tooltip("删除路径")
+                            .tooltip(crate::t!("home-remove-path"))
                             .clicked()
                         {
                             acts.push(PathRowAct::Delete(i));
@@ -547,7 +601,11 @@ impl RsenvApp {
                         .unwrap_or_default();
                     let expanded = PathCache::expand(snap, &raw);
                     if let Err(e) = platform::open_path(Path::new(&expanded)) {
-                        self.toast(ToastTone::Danger, "打开失败", Some(format!("{e:#}")));
+                        self.toast(
+                            ToastTone::Danger,
+                            crate::t!("home-open-failed"),
+                            Some(format!("{e:#}")),
+                        );
                     }
                 }
                 PathRowAct::Insert(i) => {
@@ -607,11 +665,11 @@ impl RsenvApp {
             if dup > 0 {
                 self.toast(
                     ToastTone::Success,
-                    format!("检测完成，已删除 {dup} 个重复路径，未发现不存在路径"),
+                    crate::t!("home-check-with-dup", dup = dup),
                     None,
                 );
             } else {
-                self.toast(ToastTone::Success, "检测完成，未发现重复或不存在的路径", None);
+                self.toast(ToastTone::Success, crate::t!("home-check-clean"), None);
             }
         } else {
             self.path_check = Some(PathCheckState {
@@ -657,7 +715,7 @@ impl RsenvApp {
         };
         let joined = join_path_items(&items);
         if joined.is_empty() {
-            self.toast(ToastTone::Warning, "路径列表为空，已取消保存", None);
+            self.toast(ToastTone::Warning, crate::t!("home-path-empty-save"), None);
             return;
         }
         let disabled = self
@@ -678,8 +736,11 @@ impl RsenvApp {
         clear_edit: bool,
     ) -> bool {
         let name = name.to_string();
-        let suffix = if disabled { "（已禁用）" } else { "" };
-        let msg = format!("变量 \"{name}\" 更新成功{suffix}");
+        let msg = if disabled {
+            crate::t!("home-var-updated-disabled", name = &name)
+        } else {
+            crate::t!("home-var-updated", name = &name)
+        };
         let mut change = Change::new(msg);
         if disabled {
             let n = name.clone();
@@ -744,15 +805,25 @@ impl RsenvApp {
                             .icon_only()
                             .ghost()
                             .small()
-                            .tooltip(if expanded { "折叠" } else { "展开" })
+                            .tooltip(if expanded {
+                                crate::t!("home-collapse")
+                            } else {
+                                crate::t!("home-expand")
+                            })
                             .clicked()
                         {
                             toggle = true;
                         }
-                        ui.text(format!("{}环境变量", scope.label())).font_semibold();
-                        ui.badge(format!("{} 项", vars.len()));
+                        ui.text(crate::t!("home-env-panel-title", scope = scope.label()))
+                            .font_semibold();
+                        ui.badge(crate::t!("home-env-count", count = vars.len()));
                         ui.spacer();
-                        if ui.button("添加").icon(IconName::Plus).small().clicked() {
+                        if ui
+                            .button(crate::t!("home-add"))
+                            .icon(IconName::Plus)
+                            .small()
+                            .clicked()
+                        {
                             add = true;
                         }
                     });
@@ -763,9 +834,9 @@ impl RsenvApp {
                 ui.reveal(("normal-body", scope), open_now).children(|ui, _shown| {
                     if vars.is_empty() {
                         let msg = if q.is_empty() {
-                            format!("暂无{}环境变量", scope.label())
+                            crate::t!("home-env-empty", scope = scope.label())
                         } else {
-                            "未找到匹配的环境变量".to_string()
+                            crate::t!("home-env-no-match").to_string()
                         };
                         ui.text(msg).muted().text_sm();
                     } else if self.data.settings.layout_mode == LayoutMode::Card {
@@ -788,9 +859,9 @@ impl RsenvApp {
 
     fn var_table(&mut self, ui: &mut Ui<'_>, vars: &[VarView]) {
         let cols = [
-            TableColumn::new("名称").w(240),
-            TableColumn::new("值"),
-            TableColumn::new("操作").w(140),
+            TableColumn::new(crate::t!("home-col-name")).w(240),
+            TableColumn::new(crate::t!("home-col-value")),
+            TableColumn::new(crate::t!("home-col-actions")).w(140),
         ];
         let h = ((vars.len() + 1) as f32 * 34.0 + 24.0).min(560.0);
         let settings = self.data.settings.clone();
@@ -818,7 +889,7 @@ impl RsenvApp {
                             .icon_only()
                             .ghost()
                             .small()
-                            .tooltip("复制值")
+                            .tooltip(crate::t!("home-copy-value-tip"))
                             .clicked()
                         {
                             acts.push((i, CardAct::CopyValue));
@@ -829,7 +900,7 @@ impl RsenvApp {
                             .icon_only()
                             .ghost()
                             .small()
-                            .tooltip("编辑")
+                            .tooltip(crate::t!("home-edit"))
                             .clicked()
                         {
                             acts.push((i, CardAct::Edit));
@@ -840,7 +911,7 @@ impl RsenvApp {
                             .icon_only()
                             .ghost()
                             .small()
-                            .tooltip("删除")
+                            .tooltip(crate::t!("home-delete"))
                             .clicked()
                         {
                             acts.push((i, CardAct::Delete));
@@ -879,7 +950,7 @@ impl RsenvApp {
                 ui.row().w_fill().gap(4).items_center().children(|ui| {
                     ui.text(&v.name).font_semibold().truncate().w_fill();
                     if v.disabled {
-                        ui.badge("已禁用").warning();
+                        ui.badge(crate::t!("home-disabled")).warning();
                     }
                 });
                 ui.text(&display)
@@ -890,27 +961,51 @@ impl RsenvApp {
                     .when(masked, |e| e.muted());
             });
         ui.context_menu(&resp).children(|ui| {
-            if ui.menu_item("复制 key").icon(IconName::Copy).clicked() {
+            if ui
+                .menu_item(crate::t!("home-copy-key"))
+                .icon(IconName::Copy)
+                .clicked()
+            {
                 acts.push(CardAct::CopyName);
             }
-            if ui.menu_item("复制 value").icon(IconName::Copy).clicked() {
+            if ui
+                .menu_item(crate::t!("home-copy-value"))
+                .icon(IconName::Copy)
+                .clicked()
+            {
                 acts.push(CardAct::CopyValue);
             }
-            if ui.menu_item("复制 k=v").icon(IconName::Copy).clicked() {
+            if ui
+                .menu_item(crate::t!("home-copy-kv"))
+                .icon(IconName::Copy)
+                .clicked()
+            {
                 acts.push(CardAct::CopyKv);
             }
             if is_url(&v.value) {
-                if ui.menu_item("在浏览器中打开").icon(IconName::Globe).clicked() {
+                if ui
+                    .menu_item(crate::t!("home-open-in-browser"))
+                    .icon(IconName::Globe)
+                    .clicked()
+                {
                     acts.push(CardAct::Open);
                 }
             } else if is_path_like(&v.value) {
-                if ui.menu_item("打开").icon(IconName::FolderOpen).clicked() {
+                if ui
+                    .menu_item(crate::t!("home-open"))
+                    .icon(IconName::FolderOpen)
+                    .clicked()
+                {
                     acts.push(CardAct::Open);
                 }
             }
             if sensitive {
                 if ui
-                    .menu_item(if shown { "隐藏完整值" } else { "显示完整值" })
+                    .menu_item(if shown {
+                        crate::t!("home-hide-full")
+                    } else {
+                        crate::t!("home-show-full")
+                    })
                     .icon(if shown { IconName::EyeOff } else { IconName::Eye })
                     .clicked()
                 {
@@ -918,10 +1013,19 @@ impl RsenvApp {
                 }
             }
             ui.menu_separator();
-            if ui.menu_item("编辑").icon(IconName::Edit).clicked() {
+            if ui
+                .menu_item(crate::t!("home-edit"))
+                .icon(IconName::Edit)
+                .clicked()
+            {
                 acts.push(CardAct::Edit);
             }
-            if ui.menu_item("删除").icon(IconName::Trash).danger().clicked() {
+            if ui
+                .menu_item(crate::t!("home-delete"))
+                .icon(IconName::Trash)
+                .danger()
+                .clicked()
+            {
                 acts.push(CardAct::Delete);
             }
         });
@@ -934,16 +1038,28 @@ impl RsenvApp {
         match act {
             CardAct::CopyValue => {
                 ui.copy_text(&v.value);
-                self.toast(ToastTone::Success, "已复制变量值", Some(v.name.clone()));
+                self.toast(
+                    ToastTone::Success,
+                    crate::t!("home-copied-value"),
+                    Some(v.name.clone()),
+                );
             }
             CardAct::CopyName => {
                 ui.copy_text(&v.name);
-                self.toast(ToastTone::Success, "已复制变量名", Some(v.name.clone()));
+                self.toast(
+                    ToastTone::Success,
+                    crate::t!("home-copied-name"),
+                    Some(v.name.clone()),
+                );
             }
             CardAct::CopyKv => {
                 let text = format!("{}={}", v.name, v.value);
                 ui.copy_text(text);
-                self.toast(ToastTone::Success, "已复制 K=V", Some(v.name.clone()));
+                self.toast(
+                    ToastTone::Success,
+                    crate::t!("home-copied-kv"),
+                    Some(v.name.clone()),
+                );
             }
             CardAct::ToggleShow => {
                 let key = (v.scope, v.name.clone());
@@ -959,7 +1075,11 @@ impl RsenvApp {
                     platform::open_path(Path::new(&expanded))
                 };
                 if let Err(e) = result {
-                    self.toast(ToastTone::Danger, "打开失败", Some(format!("{e:#}")));
+                    self.toast(
+                        ToastTone::Danger,
+                        crate::t!("home-open-failed"),
+                        Some(format!("{e:#}")),
+                    );
                 }
             }
             CardAct::Edit => self.open_editor(v),
@@ -1014,7 +1134,7 @@ impl RsenvApp {
             ops.push(EnvOp::delete(cur.name.clone()));
         }
         let n = name.to_string();
-        let mut change = Change::new(format!("变量 \"{name}\" 删除成功"))
+        let mut change = Change::new(crate::t!("home-var-deleted", name = name))
             .effect(Effect::ClearPathEdit(scope, name.to_string()));
         if !ops.is_empty() {
             change = change.ops(scope, ops);
@@ -1032,7 +1152,7 @@ impl RsenvApp {
         let t = ui.theme();
         let busy = self.tasks.applying;
         if ed.scope == Scope::System && !self.is_admin {
-            ui.alert("当前为非管理员身份，保存系统变量时将弹出 UAC 授权窗口。")
+            ui.alert(crate::t!("home-uac-alert"))
                 .warning()
                 .icon(IconName::Shield);
         }
@@ -1041,39 +1161,48 @@ impl RsenvApp {
         }
         ui.column().w_fill().gap(12).children(|ui| {
                 let label = if ed.enabled {
-                    "已启用（写入注册表）"
+                    crate::t!("home-enabled-label")
                 } else {
-                    "已禁用（仅保存在本地，不写入注册表）"
+                    crate::t!("home-disabled-label")
                 };
                 ui.switch(&mut ed.enabled, label);
 
-                ui.field("快速输入").description("粘贴 KEY=VALUE 可自动拆分到变量名和变量值").children(|ui| {
+                ui.field(crate::t!("home-quick-input"))
+                    .description(crate::t!("home-quick-input-desc"))
+                    .children(|ui| {
                     ui.row().w_fill().gap(8).children(|ui| {
                         let submitted = ui.text_input(&mut ed.kv).placeholder("KEY=VALUE").mono().submitted();
-                        if ui.button("解析").small().clicked() || submitted {
+                        if ui.button(crate::t!("home-parse")).small().clicked() || submitted {
                             if let Some((k, v)) = logic::parse_kv(&ed.kv) {
                                 ed.name = k;
                                 ed.value = v;
                                 ed.kv.clear();
                                 ed.error = None;
                             } else if !ed.kv.trim().is_empty() {
-                                ed.error = Some("无法解析，请输入 KEY=VALUE 格式".into());
+                                ed.error = Some(crate::t!("home-parse-error").into());
                             }
                         }
                     });
                 });
 
-                ui.field("变量名").required().children(|ui| {
-                    let mut inp = ui.text_input(&mut ed.name).placeholder("例如 JAVA_HOME").mono();
+                ui.field(crate::t!("home-field-name")).required().children(|ui| {
+                    let mut inp = ui
+                        .text_input(&mut ed.name)
+                        .placeholder(crate::t!("home-name-placeholder"))
+                        .mono();
                     if ed.original.is_none() {
                         inp = inp.autofocus();
                     }
                     drop(inp);
                 });
 
-                ui.field("变量值").required().children(|ui| {
+                ui.field(crate::t!("home-field-value")).required().children(|ui| {
                     let sensitive = self.data.settings.is_sensitive(&ed.name);
-                    let mut area = ui.textarea(&mut ed.value).mono().max_rows(8).placeholder("变量值");
+                    let mut area = ui
+                        .textarea(&mut ed.value)
+                        .mono()
+                        .max_rows(8)
+                        .placeholder(crate::t!("home-value-placeholder"));
                     if sensitive {
                         area = area.password().revealable();
                     }
@@ -1083,18 +1212,27 @@ impl RsenvApp {
                 let name = ed.name.trim().to_string();
                 if !name.is_empty() && !is_path_list_var(&name, &ed.value) {
                     ui.separator();
-                    ui.text("备用值").font_semibold();
+                    ui.text(crate::t!("home-alternatives")).font_semibold();
                     let alts = logic::alternatives(&self.data, ed.scope, &name).to_vec();
                     let mut act: Option<AltAct> = None;
                     ui.row().w_fill().gap(6).children(|ui| {
-                        ui.text_input(&mut ed.alt_value).placeholder("备用值").mono();
-                        ui.text_input(&mut ed.alt_note).placeholder("备注（可选）").w(140);
-                        if ui.button("添加").small().icon(IconName::Plus).clicked() {
+                        ui.text_input(&mut ed.alt_value)
+                            .placeholder(crate::t!("home-alt-placeholder"))
+                            .mono();
+                        ui.text_input(&mut ed.alt_note)
+                            .placeholder(crate::t!("home-note-optional"))
+                            .w(140);
+                        if ui
+                            .button(crate::t!("home-add"))
+                            .small()
+                            .icon(IconName::Plus)
+                            .clicked()
+                        {
                             act = Some(AltAct::Add);
                         }
                     });
                     if alts.is_empty() {
-                        ui.text("暂无备用值。保存当前值或切换后会自动记录。")
+                        ui.text(crate::t!("home-alt-empty"))
                             .text_sm()
                             .muted();
                     } else {
@@ -1112,7 +1250,7 @@ impl RsenvApp {
                                         .rounded(t.radius)
                                         .children(|ui| {
                                             if is_current {
-                                                ui.badge("当前").primary();
+                                                ui.badge(crate::t!("home-current")).primary();
                                             }
                                             let editing_this = ed
                                                 .editing_note
@@ -1124,13 +1262,23 @@ impl RsenvApp {
                                                         .text_input(draft)
                                                         .small()
                                                         .w(160)
-                                                        .placeholder("备注")
+                                                        .placeholder(crate::t!("home-note"))
                                                         .autofocus()
                                                         .submitted();
-                                                    if submitted || ui.button("保存").small().primary().clicked() {
+                                                    if submitted
+                                                        || ui
+                                                            .button(crate::t!("home-save"))
+                                                            .small()
+                                                            .primary()
+                                                            .clicked()
+                                                    {
                                                         act = Some(AltAct::SaveNote);
                                                     }
-                                                    if ui.button("取消").small().clicked() {
+                                                    if ui
+                                                        .button(crate::t!("home-cancel"))
+                                                        .small()
+                                                        .clicked()
+                                                    {
                                                         act = Some(AltAct::CancelNote);
                                                     }
                                                 }
@@ -1155,7 +1303,7 @@ impl RsenvApp {
                                                     .icon_only()
                                                     .ghost()
                                                     .small()
-                                                    .tooltip("使用此值")
+                                                    .tooltip(crate::t!("home-use-value"))
                                                     .disabled(is_current)
                                                     .clicked()
                                                 {
@@ -1167,7 +1315,7 @@ impl RsenvApp {
                                                     .icon_only()
                                                     .ghost()
                                                     .small()
-                                                    .tooltip("编辑备注")
+                                                    .tooltip(crate::t!("home-edit-note"))
                                                     .clicked()
                                                 {
                                                     act = Some(AltAct::EditNote(i));
@@ -1178,7 +1326,7 @@ impl RsenvApp {
                                                     .icon_only()
                                                     .ghost()
                                                     .small()
-                                                    .tooltip("删除备用值")
+                                                    .tooltip(crate::t!("home-delete-alt"))
                                                     .clicked()
                                                 {
                                                     act = Some(AltAct::Delete(i));
@@ -1198,11 +1346,11 @@ impl RsenvApp {
         let mut save = false;
         let mut cancel = false;
         ui.row().w_fill().gap(8).justify_end().children(|ui| {
-            if ui.button("取消").clicked() {
+            if ui.button(crate::t!("home-cancel")).clicked() {
                 cancel = true;
             }
             if ui
-                .button("保存")
+                .button(crate::t!("home-save"))
                 .primary()
                 .icon(IconName::Save)
                 .loading(busy)
@@ -1223,8 +1371,9 @@ impl RsenvApp {
         if save {
             let name = ed.name.trim().to_string();
             if name.is_empty() || ed.value.is_empty() {
-                ed.error = Some("请填写完整的变量信息".into());
-                self.toast(ToastTone::Warning, "请填写完整的变量信息", None);
+                let msg = crate::t!("home-incomplete");
+                ed.error = Some(msg.into());
+                self.toast(ToastTone::Warning, msg, None);
             } else if let Err(e) = validate_name(&name) {
                 ed.error = Some(format!("{e:#}"));
             } else if ed.original.is_none() && self.snap.find(ed.scope, &name).is_some() {
@@ -1238,10 +1387,10 @@ impl RsenvApp {
         if self.pending_overwrite {
             let name = ed.name.trim().to_string();
             let confirmed = ui
-                .alert_dialog("overwrite-var", "变量已存在")
-                .description(format!("变量 \"{name}\" 已存在，是否覆盖？"))
-                .confirm("覆盖")
-                .cancel("取消")
+                .alert_dialog("overwrite-var", crate::t!("home-var-exists"))
+                .description(crate::t!("home-var-exists-desc", name = name))
+                .confirm(crate::t!("home-overwrite"))
+                .cancel(crate::t!("home-cancel"))
                 .confirmed();
             if confirmed {
                 self.pending_overwrite = false;
@@ -1261,7 +1410,7 @@ impl RsenvApp {
             AltAct::Add => {
                 let v = ed.alt_value.trim().to_string();
                 if v.is_empty() {
-                    self.toast(ToastTone::Warning, "请输入备用值", None);
+                    self.toast(ToastTone::Warning, crate::t!("home-alt-required"), None);
                     return;
                 }
                 let note = ed.alt_note.trim().to_string();
@@ -1269,7 +1418,7 @@ impl RsenvApp {
                 self.save_store();
                 ed.alt_value.clear();
                 ed.alt_note.clear();
-                self.toast(ToastTone::Success, "已添加备用值", None);
+                self.toast(ToastTone::Success, crate::t!("home-alt-added"), None);
             }
             AltAct::Apply(i) => {
                 let Some(a) = alts.get(i) else { return };
@@ -1291,7 +1440,7 @@ impl RsenvApp {
                 if ed.editing_note.as_ref().is_some_and(|(v, _)| *v == val) {
                     ed.editing_note = None;
                 }
-                self.toast(ToastTone::Success, "已删除备用值", None);
+                self.toast(ToastTone::Success, crate::t!("home-alt-deleted"), None);
             }
             AltAct::EditNote(i) => {
                 if let Some(a) = alts.get(i) {
@@ -1303,7 +1452,11 @@ impl RsenvApp {
                     let note = draft.trim().to_string();
                     logic::set_alternative_note(&mut self.data, ed.scope, name, &v, &note);
                     self.save_store();
-                    let msg = if note.is_empty() { "备注已删除" } else { "备注已更新" };
+                    let msg = if note.is_empty() {
+                        crate::t!("home-note-deleted")
+                    } else {
+                        crate::t!("home-note-updated")
+                    };
                     self.toast(ToastTone::Success, msg, None);
                 }
             }
@@ -1319,11 +1472,12 @@ impl RsenvApp {
         let original = ed.original.clone();
         let is_edit = original.is_some();
         let renamed = original.as_ref().is_some_and(|o| *o != name);
-        let suffix = if enabled { "" } else { "（已禁用）" };
-        let msg = format!(
-            "变量 \"{name}\" {}成功{suffix}",
-            if is_edit { "更新" } else { "添加" }
-        );
+        let msg = match (is_edit, enabled) {
+            (true, true) => crate::t!("home-var-updated", name = &name),
+            (true, false) => crate::t!("home-var-updated-disabled", name = &name),
+            (false, true) => crate::t!("home-var-added", name = &name),
+            (false, false) => crate::t!("home-var-added-disabled", name = &name),
+        };
         let mut ops: Vec<EnvOp> = Vec::new();
         if renamed {
             if let Some(old) = &original {
@@ -1370,8 +1524,12 @@ impl RsenvApp {
         let Some(mut ed) = self.var_editor.take() else {
             return;
         };
-        let title = if ed.original.is_some() { "编辑变量" } else { "添加变量" };
-        let heading = format!("{title}（{}）", ed.scope.label());
+        let action = if ed.original.is_some() {
+            crate::t!("home-edit-var")
+        } else {
+            crate::t!("home-add-var")
+        };
+        let heading = crate::t!("home-dialog-title", action = action, scope = ed.scope.label());
         ui.dialog("var-editor")
             .title(heading)
             .children(|ui| {
@@ -1394,12 +1552,10 @@ impl RsenvApp {
 
         if let Some((scope, name)) = self.pending_delete.clone() {
             let confirmed = ui
-                .alert_dialog("delete-var", "确认删除")
-                .description(format!(
-                    "确定要删除变量 \"{name}\" 吗？此操作将从注册表和插件存储中永久删除该变量。"
-                ))
-                .confirm("删除")
-                .cancel("取消")
+                .alert_dialog("delete-var", crate::t!("home-confirm-delete"))
+                .description(crate::t!("home-delete-var-desc", name = &name))
+                .confirm(crate::t!("home-delete"))
+                .cancel(crate::t!("home-cancel"))
                 .danger()
                 .confirmed();
             if confirmed {
@@ -1425,22 +1581,26 @@ impl RsenvApp {
         let mut confirm = false;
         let mut cancel = false;
         ui.dialog("path-check")
-            .title("路径检测结果")
+            .title(crate::t!("home-check-result"))
             .children(|ui| {
-                ui.text(format!("变量名: {}", st.name)).font_semibold();
+                ui.text(crate::t!("home-var-label", name = &st.name))
+                    .font_semibold();
                 if st.dup_removed > 0 {
-                    ui.text(format!("已自动删除重复路径: {} 项", st.dup_removed))
+                    ui.text(crate::t!("home-dup-removed", count = st.dup_removed))
                         .text_color(t.accent);
                 }
-                ui.text(format!("发现不存在路径: {} 项", st.missing.len()))
+                ui.text(crate::t!("home-missing-found", count = st.missing.len()))
                     .font_semibold()
                     .text_color(t.danger);
                 let total = st.missing.len();
                 let sel = st.missing.iter().filter(|m| m.selected).count();
                 let mut all = sel == total && total > 0;
                 let was_all = all;
-                ui.checkbox(&mut all, format!("全选 ({sel}/{total})"))
-                    .indeterminate(sel > 0 && sel < total);
+                ui.checkbox(
+                    &mut all,
+                    crate::t!("home-select-all", selected = sel, total = total),
+                )
+                .indeterminate(sel > 0 && sel < total);
                 if all != was_all {
                     for m in &mut st.missing {
                         m.selected = all;
@@ -1454,10 +1614,15 @@ impl RsenvApp {
                     });
                 });
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                    if ui.button("保留").clicked() {
+                    if ui.button(crate::t!("home-keep")).clicked() {
                         cancel = true;
                     }
-                    if ui.button("删除选中项").danger().icon(IconName::Trash).clicked() {
+                    if ui
+                        .button(crate::t!("home-delete-selected"))
+                        .danger()
+                        .icon(IconName::Trash)
+                        .clicked()
+                    {
                         confirm = true;
                     }
                 });
@@ -1473,7 +1638,7 @@ impl RsenvApp {
                 .map(|m| m.index)
                 .collect();
             if chosen.is_empty() {
-                self.toast(ToastTone::Info, "未删除任何路径", None);
+                self.toast(ToastTone::Info, crate::t!("home-none-deleted-paths"), None);
             } else {
                 let count = chosen.len();
                 let key = (st.scope, st.name.clone());
@@ -1489,7 +1654,7 @@ impl RsenvApp {
                 }
                 self.toast(
                     ToastTone::Success,
-                    format!("已删除 {count} 个不存在的路径"),
+                    crate::t!("home-paths-deleted", count = count),
                     None,
                 );
                 close = true;
@@ -1512,11 +1677,13 @@ impl RsenvApp {
         let mut confirm = false;
         let mut cancel = false;
         ui.dialog("path-diff")
-            .title("确认保存修改")
+            .title(crate::t!("home-confirm-save"))
             .children(|ui| {
-                ui.text(format!(
-                    "变量 \"{}\" 的路径修改：新增 {} 项，删除 {} 项",
-                    st.name, st.added, st.removed
+                ui.text(crate::t!(
+                    "home-diff-summary",
+                    name = &st.name,
+                    added = st.added,
+                    removed = st.removed
                 ))
                 .muted()
                 .text_sm();
@@ -1547,10 +1714,15 @@ impl RsenvApp {
                         });
                     });
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                    if ui.button("取消").clicked() {
+                    if ui.button(crate::t!("home-cancel")).clicked() {
                         cancel = true;
                     }
-                    if ui.button("确认保存").primary().icon(IconName::Save).clicked() {
+                    if ui
+                        .button(crate::t!("home-confirm-save-btn"))
+                        .primary()
+                        .icon(IconName::Save)
+                        .clicked()
+                    {
                         confirm = true;
                     }
                 });
@@ -1561,7 +1733,7 @@ impl RsenvApp {
         if confirm {
             let value = st.new_items.join(";");
             if value.is_empty() {
-                self.toast(ToastTone::Warning, "路径列表为空，已取消保存", None);
+                self.toast(ToastTone::Warning, crate::t!("home-path-empty-save"), None);
                 close = true;
             } else if self.submit_path_value(st.scope, &st.name, st.disabled, value, true) {
                 close = true;
@@ -1584,22 +1756,30 @@ impl RsenvApp {
         let mut confirm = false;
         let mut cancel = false;
         ui.dialog("global-check")
-            .title("路径检测结果")
+            .title(crate::t!("home-check-result"))
             .children(|ui| {
                 ui.row().w_fill().gap(8).children(|ui| {
-                    ui.badge(format!("检测到 {} 个路径", st.check.total));
-                    ui.badge(format!("✓ 存在: {} 个", st.check.exist)).success();
-                    ui.badge(format!("✗ 不存在: {} 个", st.check.missing.len())).danger();
+                    ui.badge(crate::t!("home-total-paths", count = st.check.total));
+                    ui.badge(crate::t!("home-exist-paths", count = st.check.exist))
+                        .success();
+                    ui.badge(crate::t!(
+                        "home-missing-paths",
+                        count = st.check.missing.len()
+                    ))
+                    .danger();
                 });
                 if st.check.missing.is_empty() {
-                    ui.text("未发现不存在的路径").text_color(t.success);
+                    ui.text(crate::t!("home-no-missing")).text_color(t.success);
                 } else {
                     let total = st.check.missing.len();
                     let sel = st.check.missing.iter().filter(|c| c.selected).count();
                     let mut all = sel == total && total > 0;
                     let was_all = all;
-                    ui.checkbox(&mut all, format!("全选 ({sel}/{total})"))
-                        .indeterminate(sel > 0 && sel < total);
+                    ui.checkbox(
+                        &mut all,
+                        crate::t!("home-select-all", selected = sel, total = total),
+                    )
+                    .indeterminate(sel > 0 && sel < total);
                     if all != was_all {
                         for c in &mut st.check.missing {
                             c.selected = all;
@@ -1628,10 +1808,15 @@ impl RsenvApp {
                         });
                 }
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                    if ui.button("关闭").clicked() {
+                    if ui.button(crate::t!("home-close")).clicked() {
                         cancel = true;
                     }
-                    if ui.button("删除选中项").danger().icon(IconName::Trash).clicked() {
+                    if ui
+                        .button(crate::t!("home-delete-selected"))
+                        .danger()
+                        .icon(IconName::Trash)
+                        .clicked()
+                    {
                         confirm = true;
                     }
                 });
@@ -1648,30 +1833,31 @@ impl RsenvApp {
                 .cloned()
                 .collect();
             if selected.is_empty() {
-                self.toast(ToastTone::Info, "未选中任何项目", None);
+                self.toast(ToastTone::Info, crate::t!("home-nothing-selected"), None);
             } else {
                 let r = logic::removal_ops(&self.snap, &selected);
                 let mut parts = Vec::new();
                 if r.vars > 0 {
-                    parts.push(format!("{} 个变量", r.vars));
+                    parts.push(crate::t!("home-part-vars", count = r.vars));
                 }
                 if r.items > 0 {
-                    parts.push(format!("{} 个 Path 路径项", r.items));
+                    parts.push(crate::t!("home-part-paths", count = r.items));
                 }
                 if !r.skipped.is_empty() {
                     self.toast(
                         ToastTone::Warning,
-                        "以下 Path 变量删除后将为空，已跳过",
-                        Some(r.skipped.join("、")),
+                        crate::t!("home-skipped-empty"),
+                        Some(r.skipped.join(", ")),
                     );
                 }
                 if r.system.is_empty() && r.user.is_empty() {
                     if r.skipped.is_empty() {
-                        self.toast(ToastTone::Info, "未删除任何内容", None);
+                        self.toast(ToastTone::Info, crate::t!("home-nothing-deleted"), None);
                     }
                     close = true;
                 } else {
-                    let msg = format!("已删除 {}", parts.join("、"));
+                    let msg =
+                        crate::t!("home-deleted-summary", parts = parts.join(", "));
                     let change = Change::new(msg)
                         .ops(Scope::System, r.system)
                         .ops(Scope::User, r.user)

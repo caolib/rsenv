@@ -134,7 +134,7 @@ pub fn unified_rows(rows: &[DiffRow]) -> Vec<ULine> {
             }
             RowKind::Fold => out.push(ULine {
                 kind: LineKind::Fold,
-                text: format!("{} 行未变化", r.folded),
+                text: crate::t!("app-diff-folded", count = r.folded),
                 old_no: None,
                 new_no: None,
                 segments: Vec::new(),
@@ -159,7 +159,7 @@ pub fn diff_view(ui: &mut Ui<'_>, rows: &[DiffRow], height: f32) {
     let t = ui.theme();
     let lines = unified_rows(rows);
     if lines.is_empty() {
-        ui.text("无差异").muted().text_sm();
+        ui.text(crate::t!("app-diff-none")).muted().text_sm();
         return;
     }
     let dark = t.is_dark();
@@ -294,7 +294,7 @@ fn path_row(
 pub fn path_diff_view(ui: &mut Ui<'_>, diffs: &[PathVarDiff], height: f32) {
     let t = ui.theme();
     if diffs.is_empty() {
-        ui.text("Path 变量无变化").text_sm().muted();
+        ui.text(crate::t!("app-diff-path-none")).text_sm().muted();
         return;
     }
     let dark = t.is_dark();
@@ -327,7 +327,7 @@ pub fn path_diff_view(ui: &mut Ui<'_>, diffs: &[PathVarDiff], height: f32) {
                             path_row(ui, t, &r.path, r.status, dark);
                         }
                         if unchanged > 0 {
-                            ui.text(format!("其余 {unchanged} 项未变化"))
+                            ui.text(crate::t!("app-diff-path-rest", count = unchanged))
                                 .text_sm()
                                 .muted();
                         }

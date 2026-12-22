@@ -130,7 +130,7 @@ pub struct Store {
 
 impl Store {
     pub fn default_location() -> Result<Store> {
-        let base = dirs::config_dir().context("无法定位 %APPDATA% 目录")?;
+        let base = dirs::config_dir().context(crate::t!("core-config-dir-missing"))?;
         Ok(Store::at(base.join("rsenv").join("data.json")))
     }
 
@@ -163,12 +163,15 @@ impl Store {
 
     pub fn save(&self, data: &AppData) -> Result<()> {
         if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("创建目录失败: {}", dir.display()))?;
+            std::fs::create_dir_all(dir)
+                .with_context(|| crate::t!("core-create-dir-failed", path = dir.display().to_string()))?;
         }
         let text = serde_json::to_string_pretty(&data.to_value())?;
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, text).with_context(|| format!("写入失败: {}", tmp.display()))?;
-        std::fs::rename(&tmp, &self.path).with_context(|| format!("保存失败: {}", self.path.display()))?;
+        std::fs::write(&tmp, text)
+            .with_context(|| crate::t!("core-write-failed", path = tmp.display().to_string()))?;
+        std::fs::rename(&tmp, &self.path)
+            .with_context(|| crate::t!("core-save-failed", path = self.path.display().to_string()))?;
         Ok(())
     }
 }

@@ -11,7 +11,7 @@ use crate::app::{Cmd, RsenvApp, ToastTone, fmt_size};
 use crate::core::backup::{self, BackupInfo, ImportMode};
 use crate::core::diff::{self, DiffRow};
 use crate::core::model::{
-    DEFAULT_PRIMARY_COLOR, Scope, ThemeMode, normalize_color, parse_color_u32,
+    DEFAULT_PRIMARY_COLOR, Language, Scope, ThemeMode, normalize_color, parse_color_u32,
 };
 use crate::platform;
 
@@ -31,6 +31,7 @@ pub struct BackupDiffState {
 enum BackupAct {
     Diff,
     Import,
+    Delete,
 }
 
 fn color_to_hex(c: Color) -> String {
@@ -38,17 +39,38 @@ fn color_to_hex(c: Color) -> String {
     format!("#{:02x}{:02x}{:02x}", ch(c.r), ch(c.g), ch(c.b))
 }
 
-fn backup_kind_name(name: &str) -> &'static str {
-    if backup::is_protected(name) {
-        "首次"
-    } else if name.starts_with(backup::PREFIX_BEFORE_IMPORT) {
-        "导入前"
-    } else if name.starts_with(backup::PREFIX_CHANGE) {
-        "自动"
-    } else if name.starts_with(backup::PREFIX_MANUAL) {
-        "手动"
-    } else {
-        "其他"
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackupKindLabel {
+    Initial,
+    BeforeImport,
+    Auto,
+    Manual,
+    Other,
+}
+
+impl BackupKindLabel {
+    fn from_name(name: &str) -> Self {
+        if backup::is_protected(name) {
+            Self::Initial
+        } else if name.starts_with(backup::PREFIX_BEFORE_IMPORT) {
+            Self::BeforeImport
+        } else if name.starts_with(backup::PREFIX_CHANGE) {
+            Self::Auto
+        } else if name.starts_with(backup::PREFIX_MANUAL) {
+            Self::Manual
+        } else {
+            Self::Other
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::Initial => crate::t!("config-kind-initial"),
+            Self::BeforeImport => crate::t!("config-kind-before-import"),
+            Self::Auto => crate::t!("config-kind-auto"),
+            Self::Manual => crate::t!("config-kind-manual"),
+            Self::Other => crate::t!("config-kind-other"),
+        }
     }
 }
 
@@ -89,14 +111,26 @@ impl RsenvApp {
 
     fn interface_card(&mut self, ui: &mut Ui<'_>) {
         card(ui).children(|ui| {
-            ui.text("界面").font_semibold();
+            ui.text(crate::t!("config-interface")).font_semibold();
             ui.row().w_fill().gap(12).items_center().children(|ui| {
-                ui.text("主题").w(110);
+                ui.text(crate::t!("config-language")).w(110);
+                let mut language = self.data.settings.language;
+                let changed = ui.segmented(&mut language).small().children(|g| {
+                    g.item(Language::ZhCn, Language::ZhCn.native_name());
+                    g.item(Language::En, Language::En.native_name());
+                });
+                if changed {
+                    self.data.settings.language = language;
+                    self.save_store();
+                }
+            });
+            ui.row().w_fill().gap(12).items_center().children(|ui| {
+                ui.text(crate::t!("config-theme")).w(110);
                 let mut mode = self.data.settings.theme;
                 let changed = ui.segmented(&mut mode).small().children(|g| {
-                    g.item(ThemeMode::System, "跟随系统");
-                    g.item(ThemeMode::Light, "浅色");
-                    g.item(ThemeMode::Dark, "深色");
+                    g.item(ThemeMode::System, crate::t!("config-theme-system"));
+                    g.item(ThemeMode::Light, crate::t!("config-theme-light"));
+                    g.item(ThemeMode::Dark, crate::t!("config-theme-dark"));
                 });
                 if changed {
                     self.data.settings.theme = mode;
@@ -104,7 +138,7 @@ impl RsenvApp {
                 }
             });
             ui.row().w_fill().gap(12).items_center().children(|ui| {
-                ui.text("主题色").w(110);
+                ui.text(crate::t!("config-accent")).w(110);
                 let rgb = parse_color_u32(&self.data.settings.primary_color).unwrap_or(0x2563eb);
                 let mut c = Color::hex(rgb);
                 let presets = [
@@ -126,7 +160,7 @@ impl RsenvApp {
                     .mono()
                     .w(120)
                     .submitted();
-                if ui.button("应用").small().clicked() || submitted {
+                if ui.button(crate::t!("config-apply")).small().clicked() || submitted {
                     match normalize_color(&self.hex_input) {
                         Some(hex) => {
                             self.hex_input = hex.clone();
@@ -135,38 +169,38 @@ impl RsenvApp {
                         }
                         None => self.toast(
                             ToastTone::Warning,
-                            "颜色格式无效，请输入如 #2563eb",
+                            crate::t!("config-invalid-color"),
                             None,
                         ),
                     }
                 }
-                if ui.button("默认").small().clicked() {
+                if ui.button(crate::t!("config-default")).small().clicked() {
                     self.data.settings.primary_color = DEFAULT_PRIMARY_COLOR.into();
                     self.hex_input = DEFAULT_PRIMARY_COLOR.into();
                     self.save_store();
                 }
             });
             ui.row().w_fill().gap(12).items_center().children(|ui| {
-                ui.text("字体").w(110);
+                ui.text(crate::t!("config-font")).w(110);
                 let submitted = ui
                     .text_input(&mut self.font_input)
-                    .placeholder("例如 Microsoft YaHei UI")
+                    .placeholder(crate::t!("config-font-placeholder"))
                     .submitted();
-                let applied = ui.button("应用").small().clicked();
+                let applied = ui.button(crate::t!("config-apply")).small().clicked();
                 if applied || submitted {
                     let f = self.font_input.trim().to_string();
                     self.data.settings.font_family = f;
                     self.save_store();
-                    self.toast(ToastTone::Info, "字体设置已保存，重启应用后生效", None);
+                    self.toast(ToastTone::Info, crate::t!("config-font-saved"), None);
                 }
-                if ui.button("默认").small().clicked() {
+                if ui.button(crate::t!("config-default")).small().clicked() {
                     self.data.settings.font_family.clear();
                     self.font_input.clear();
                     self.save_store();
-                    self.toast(ToastTone::Info, "已恢复默认字体，重启应用后生效", None);
+                    self.toast(ToastTone::Info, crate::t!("config-font-reset"), None);
                 }
             });
-            ui.text("字体可填写多个字体名（逗号分隔），重启后生效。")
+            ui.text(crate::t!("config-font-hint"))
                 .text_sm()
                 .muted();
         });
@@ -176,13 +210,13 @@ impl RsenvApp {
 
     fn sensitive_card(&mut self, ui: &mut Ui<'_>) {
         card(ui).children(|ui| {
-            ui.text("敏感字段").font_semibold();
+            ui.text(crate::t!("config-sensitive")).font_semibold();
             let mut en = self.data.settings.sensitive_fields_enabled;
-            if ui.switch(&mut en, "启用敏感字段遮挡").changed() {
+            if ui.switch(&mut en, crate::t!("config-sensitive-enable")).changed() {
                 self.data.settings.sensitive_fields_enabled = en;
                 self.save_store();
             }
-            ui.text("变量名包含以下关键词（不区分大小写）时，默认遮挡变量值（长度大于 10 个字符才会遮挡）。")
+            ui.text(crate::t!("config-sensitive-hint"))
                 .text_sm()
                 .muted();
             let mut remove: Option<usize> = None;
@@ -202,21 +236,21 @@ impl RsenvApp {
             }
             let submitted = ui
                 .text_input(&mut self.new_keyword)
-                .placeholder("添加关键词，例如 private_key")
+                .placeholder(crate::t!("config-keyword-placeholder"))
                 .w(260)
                 .submitted();
             let mut add = submitted;
             ui.row().gap(8).children(|ui| {
-                if ui.button("添加关键词").small().icon(IconName::Plus).clicked() {
+                if ui.button(crate::t!("config-keyword-add")).small().icon(IconName::Plus).clicked() {
                     add = true;
                 }
             });
             if add {
                 let k = self.new_keyword.trim().to_lowercase();
                 if k.is_empty() {
-                    self.toast(ToastTone::Warning, "请输入关键词", None);
+                    self.toast(ToastTone::Warning, crate::t!("config-keyword-empty"), None);
                 } else if self.data.settings.sensitive_keywords.contains(&k) {
-                    self.toast(ToastTone::Warning, "关键词已存在", None);
+                    self.toast(ToastTone::Warning, crate::t!("config-keyword-exists"), None);
                 } else {
                     self.data.settings.sensitive_keywords.push(k);
                     self.new_keyword.clear();
@@ -230,26 +264,26 @@ impl RsenvApp {
 
     fn export_card(&mut self, ui: &mut Ui<'_>) {
         card(ui).children(|ui| {
-            ui.text("导出位置").font_semibold();
+            ui.text(crate::t!("config-export")).font_semibold();
             let mut display = self.data.settings.default_export_folder.clone();
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 ui.text_input(&mut display)
                     .read_only()
                     .mono()
-                    .placeholder("未设置（默认使用 文档\\rsenv-backups）");
-                if ui.button("选择").icon(IconName::FolderOpen).small().clicked() {
+                    .placeholder(crate::t!("config-export-placeholder"));
+                if ui.button(crate::t!("config-select")).icon(IconName::FolderOpen).small().clicked() {
                     ui.show_file_dialog(
                         "export-folder",
-                        FileDialog::open_folder().title("选择默认导出文件夹"),
+                        FileDialog::open_folder().title(crate::t!("config-export-choose")),
                     );
                 }
-                if ui.button("打开").icon(IconName::ExternalLink).small().clicked() {
+                if ui.button(crate::t!("config-open")).icon(IconName::ExternalLink).small().clicked() {
                     let p = self.export_folder();
                     if let Err(e) = platform::open_path(&p) {
-                        self.toast(ToastTone::Warning, "无法打开文件夹", Some(format!("{e:#}")));
+                        self.toast(ToastTone::Warning, crate::t!("config-open-folder-failed"), Some(format!("{e:#}")));
                     }
                 }
-                if ui.button("清空").small().disabled(self.data.settings.default_export_folder.trim().is_empty()).clicked() {
+                if ui.button(crate::t!("config-clear")).small().disabled(self.data.settings.default_export_folder.trim().is_empty()).clicked() {
                     self.data.settings.default_export_folder.clear();
                     self.save_store();
                     self.backups_stale = true;
@@ -258,11 +292,11 @@ impl RsenvApp {
             });
             if self.data.settings.default_export_folder.trim().is_empty() {
                 let mut use_default = false;
-                ui.alert("未设置默认导出文件夹，环境变量变更后将不会自动备份。")
-                    .title("未设置导出位置")
+                ui.alert(crate::t!("config-export-none-hint"))
+                    .title(crate::t!("config-export-none"))
                     .warning()
                     .icon(IconName::Warning);
-                if ui.button("使用默认位置").small().clicked() {
+                if ui.button(crate::t!("config-export-use-default")).small().clicked() {
                     use_default = true;
                 }
                 if use_default {
@@ -273,7 +307,7 @@ impl RsenvApp {
                     self.backup_page = 0;
                     self.toast(
                         ToastTone::Success,
-                        "已设置默认导出位置",
+                        crate::t!("config-export-default-set"),
                         Some(def.display().to_string()),
                     );
                 }
@@ -289,25 +323,25 @@ impl RsenvApp {
         let listing = self.tasks.listing;
         let cleaning = self.tasks.cleaning;
         card(ui).children(|ui| {
-            ui.text("备份文件").font_semibold();
+            ui.text(crate::t!("config-backups")).font_semibold();
             ui.row().w_fill().gap(12).items_center().children(|ui| {
-                ui.text("最多保留备份数").w(140);
+                ui.text(crate::t!("config-backups-max")).w(140);
                 let mut max = self.data.settings.backup_max_files;
                 if ui.number_input(&mut max, 1..=1000).step(1).w(120).changed() {
                     self.data.settings.backup_max_files = max.max(1);
                     self.save_store();
                 }
-                ui.text("超出时自动将较旧的备份移入回收站（首次备份不计入、不删除）")
+                ui.text(crate::t!("config-backups-max-hint"))
                     .text_sm()
                     .muted();
             });
             let mut export = false;
             let mut import = false;
             ui.row().gap(8).children(|ui| {
-                if ui.button("导出备份").icon(IconName::Download).clicked() {
+                if ui.button(crate::t!("config-export-backup")).icon(IconName::Download).clicked() {
                     export = true;
                 }
-                if ui.button("导入备份").icon(IconName::Upload).clicked() {
+                if ui.button(crate::t!("config-import-backup")).icon(IconName::Upload).clicked() {
                     import = true;
                 }
             });
@@ -327,8 +361,8 @@ impl RsenvApp {
                 ui.show_file_dialog(
                     "import-file",
                     FileDialog::open_file()
-                        .title("选择备份文件")
-                        .filter("JSON 备份", &["json"]),
+                        .title(crate::t!("config-import-choose"))
+                        .filter(crate::t!("config-json-filter"), &["json"]),
                 );
             }
             ui.separator();
@@ -337,29 +371,66 @@ impl RsenvApp {
                 None => (None, Vec::new()),
             };
             let count = list.len();
+            let all_selected = count > 0 && list.iter().all(|b| self.backup_selected.contains(&b.path));
+            let selected_count = list
+                .iter()
+                .filter(|b| self.backup_selected.contains(&b.path))
+                .count();
             let mut refresh = false;
             let mut cleanup = false;
             let mut open_folder = false;
             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text(format!("备份列表（{count} 个）")).font_medium();
+                ui.text(crate::t!("config-backup-list", count = count)).font_medium();
                 ui.spacer();
+                if count > 0 {
+                    let mut all = all_selected;
+                    if ui
+                        .checkbox(&mut all, crate::t!("config-select-all"))
+                        .indeterminate(selected_count > 0 && !all_selected)
+                        .changed()
+                    {
+                        if all {
+                            self.backup_selected
+                                .extend(list.iter().map(|b| b.path.clone()));
+                        } else {
+                            self.backup_selected.clear();
+                        }
+                    }
+                    if ui
+                        .button(crate::t!("config-delete-selected", count = selected_count))
+                        .icon(IconName::Trash)
+                        .small()
+                        .disabled(selected_count == 0)
+                        .clicked()
+                    {
+                        let paths: Vec<PathBuf> = list
+                            .iter()
+                            .filter(|b| self.backup_selected.contains(&b.path))
+                            .map(|b| b.path.clone())
+                            .collect();
+                        if !paths.is_empty() {
+                            self.pending_delete_backups = Some(paths);
+                            self.pending_effects.push(Effect::OpenDialog("delete-backups"));
+                        }
+                    }
+                }
                 let mut full = self.backup_time_full;
                 if ui.segmented(&mut full).small().children(|g| {
-                    g.item(false, "相对时间");
-                    g.item(true, "完整时间");
+                    g.item(false, crate::t!("config-time-relative"));
+                    g.item(true, crate::t!("config-time-full"));
                 }) {
                     self.backup_time_full = full;
                 }
                 if folder_opt.is_some()
-                    && ui.button("打开文件夹").icon(IconName::FolderOpen).small().clicked()
+                    && ui.button(crate::t!("config-open-folder")).icon(IconName::FolderOpen).small().clicked()
                 {
                     open_folder = true;
                 }
-                if ui.button("刷新").icon(IconName::Refresh).small().loading(listing).clicked() {
+                if ui.button(crate::t!("config-refresh")).icon(IconName::Refresh).small().loading(listing).clicked() {
                     refresh = true;
                 }
                 if ui
-                    .button("清理重复")
+                    .button(crate::t!("config-cleanup"))
                     .icon(IconName::Trash)
                     .small()
                     .loading(cleaning)
@@ -375,7 +446,7 @@ impl RsenvApp {
             if open_folder {
                 let p = folder_opt.clone().unwrap_or_else(|| self.export_folder());
                 if let Err(e) = platform::open_path(&p) {
-                    self.toast(ToastTone::Warning, "无法打开文件夹", Some(format!("{e:#}")));
+                    self.toast(ToastTone::Warning, crate::t!("config-open-folder-failed"), Some(format!("{e:#}")));
                 }
             }
             if cleanup {
@@ -383,34 +454,23 @@ impl RsenvApp {
                 self.pending_effects.push(Effect::OpenDialog("cleanup-backups"));
             }
             if let Some(err) = self.backups_error.clone() {
-                ui.alert(&err).warning().title("备份列表").icon(IconName::Warning);
+                ui.alert(&err).warning().title(crate::t!("config-backups")).icon(IconName::Warning);
             }
             // 每页条数
             let mut ps = *self.data.ui.page_sizes.get("backups").unwrap_or(&10);
-            let ps_opts = [
-                (10u32, "10 条/页"),
-                (20u32, "20 条/页"),
-                (50u32, "50 条/页"),
-                (100u32, "100 条/页"),
-            ];
-            if ui.select(&mut ps, &ps_opts).small().w(110).changed() {
-                self.data.ui.page_sizes.insert("backups".into(), ps);
-                self.backup_page = 0;
-                self.save_store();
-            }
             let page_size = ps.max(1) as usize;
             if self.backups.is_none() {
                 ui.row().gap(8).items_center().children(|ui| {
                     ui.spinner().size(16);
-                    ui.text("正在读取备份…").muted().text_sm();
+                    ui.text(crate::t!("config-loading")).muted().text_sm();
                 });
                 return;
             }
             if list.is_empty() {
                 ui.text(if self.backups_error.is_some() {
-                    "文件夹不存在或无法读取。"
+                    crate::t!("config-empty-error")
                 } else {
-                    "该文件夹中还没有备份文件。"
+                    crate::t!("config-empty")
                 })
                 .muted()
                 .text_sm();
@@ -424,45 +484,60 @@ impl RsenvApp {
             let end = (start + page_size).min(list.len());
             let slice = &list[start..end];
             let cols = [
-                TableColumn::new("时间").w(cpui::Sizing::Grow(1.6)),
-                TableColumn::new("类型").w(cpui::Sizing::Grow(0.8)),
-                TableColumn::new("变量").w(cpui::Sizing::Grow(2.4)),
-                TableColumn::new("大小").w(cpui::Sizing::Grow(0.8)),
-                TableColumn::new("操作").w(cpui::Sizing::Grow(1.4)),
+                TableColumn::new("").w(36),
+                TableColumn::new(crate::t!("config-col-time")).w(cpui::Sizing::Grow(1.6)),
+                TableColumn::new(crate::t!("config-col-type")).w(cpui::Sizing::Grow(0.8)),
+                TableColumn::new(crate::t!("config-col-vars")).w(cpui::Sizing::Grow(2.4)),
+                TableColumn::new(crate::t!("config-col-size")).w(cpui::Sizing::Grow(0.8)),
+                TableColumn::new(crate::t!("config-col-actions")).w(cpui::Sizing::Grow(1.4)),
             ];
             let mut acts: Vec<(usize, BackupAct)> = Vec::new();
             let now = crate::core::model::now_ms();
             let full_time = self.backup_time_full;
+            let selected = &mut self.backup_selected;
             ui.table(&cols, slice.len())
                 .row_height(36)
                 .h((slice.len() as f32 + 1.0) * 36.0 + 24.0)
                 .show(|row, i| {
                     let b: &BackupInfo = &slice[i];
+                    row.cell(|ui| {
+                        let mut checked = selected.contains(&b.path);
+                        if ui.checkbox(&mut checked, "").changed() {
+                            if checked {
+                                selected.insert(b.path.clone());
+                            } else {
+                                selected.remove(&b.path);
+                            }
+                        }
+                    });
                     let time = if full_time {
                         crate::app::logic::full_time(b.time_ms())
                     } else {
                         crate::app::logic::relative_time(b.time_ms(), now)
                     };
                     row.text(time);
-                    let kind = backup_kind_name(&b.name);
+                    let kind = BackupKindLabel::from_name(&b.name);
                     {
-                        let kind_el = row.text(kind);
+                        let kind_el = row.text(kind.text());
                         if b.protected {
                             kind_el.text_color(t.success);
-                        } else if kind == "自动" {
+                        } else if kind == BackupKindLabel::Auto {
                             kind_el.text_color(t.accent);
                         }
                     }
-                    row.text(format!(
-                        "系统 {} / 用户 {}　Path {} / {}",
-                        b.system_count, b.user_count, b.system_path_items, b.user_path_items
+                    row.text(crate::t!(
+                        "config-backup-summary",
+                        system = b.system_count,
+                        user = b.user_count,
+                        system_path = b.system_path_items,
+                        user_path = b.user_path_items
                     ))
                     .text_sm();
                     row.text(fmt_size(b.size));
                     row.cell(|ui| {
                         ui.row().gap(4).children(|ui| {
                             if ui
-                                .button("差异")
+                                .button(crate::t!("config-diff"))
                                 .small()
                                 .icon(IconName::FileDiff)
                                 .disabled(b.compare_key == cur_key)
@@ -471,7 +546,7 @@ impl RsenvApp {
                                 acts.push((start + i, BackupAct::Diff));
                             }
                             if ui
-                                .button("导入")
+                                .button(crate::t!("config-import"))
                                 .small()
                                 .primary()
                                 .icon(IconName::Upload)
@@ -479,12 +554,36 @@ impl RsenvApp {
                             {
                                 acts.push((start + i, BackupAct::Import));
                             }
+                            if ui
+                                .button("")
+                                .icon(IconName::Trash)
+                                .icon_only()
+                                .small()
+                                .tooltip(crate::t!("config-delete"))
+                                .clicked()
+                            {
+                                acts.push((start + i, BackupAct::Delete));
+                            }
                         });
                     });
                 });
-            if pages > 1 {
-                ui.pagination(&mut self.backup_page, pages).siblings(1);
-            }
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                if pages > 1 {
+                    ui.pagination(&mut self.backup_page, pages).siblings(1);
+                }
+                ui.spacer();
+                let ps_opts = [
+                    (10u32, crate::t!("config-per-page", count = 10)),
+                    (20u32, crate::t!("config-per-page", count = 20)),
+                    (50u32, crate::t!("config-per-page", count = 50)),
+                    (100u32, crate::t!("config-per-page", count = 100)),
+                ];
+                if ui.select(&mut ps, &ps_opts).small().w(110).changed() {
+                    self.data.ui.page_sizes.insert("backups".into(), ps);
+                    self.backup_page = 0;
+                    self.save_store();
+                }
+            });
             for (idx, a) in acts {
                 if let Some(b) = list.get(idx) {
                     match a {
@@ -492,6 +591,10 @@ impl RsenvApp {
                         BackupAct::Import => {
                             let p = b.path.clone();
                             self.begin_import(p);
+                        }
+                        BackupAct::Delete => {
+                            self.pending_delete_backups = Some(vec![b.path.clone()]);
+                            self.pending_effects.push(Effect::OpenDialog("delete-backups"));
                         }
                     }
                 }
@@ -510,13 +613,13 @@ impl RsenvApp {
                 )
                 .folded(3);
                 self.backup_diff = Some(BackupDiffState {
-                    title: format!("与备份的差异 - {}", b.name),
+                    title: crate::t!("config-diff-title", name = b.name.clone()),
                     path_diffs,
                     json_rows,
                 });
                 self.pending_effects.push(Effect::OpenDialog("backup-diff"));
             }
-            Err(e) => self.toast(ToastTone::Danger, "读取备份文件失败", Some(format!("{e:#}"))),
+            Err(e) => self.toast(ToastTone::Danger, crate::t!("config-read-failed"), Some(format!("{e:#}"))),
         }
     }
 
@@ -528,10 +631,10 @@ impl RsenvApp {
 
         if self.pending_cleanup {
             let confirmed = ui
-                .alert_dialog("cleanup-backups", "清理重复备份")
-                .description("确定清理重复备份文件吗？会将配置内容完全相同的旧备份移入回收站。")
-                .confirm("清理")
-                .cancel("取消")
+                .alert_dialog("cleanup-backups", crate::t!("config-cleanup-title"))
+                .description(crate::t!("config-cleanup-desc"))
+                .confirm(crate::t!("config-cleanup-confirm"))
+                .cancel(crate::t!("config-cancel"))
                 .danger()
                 .confirmed();
             if confirmed {
@@ -549,6 +652,54 @@ impl RsenvApp {
                 self.pending_cleanup = false;
             }
         }
+
+        if let Some(paths) = self.pending_delete_backups.clone() {
+            let count = paths.len();
+            let desc = if count == 1 {
+                let name = paths[0]
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                crate::t!("config-delete-desc-one", name = name)
+            } else {
+                crate::t!("config-delete-desc-many", count = count)
+            };
+            let confirmed = ui
+                .alert_dialog("delete-backups", crate::t!("config-delete-title"))
+                .description(desc)
+                .confirm(crate::t!("config-delete-confirm"))
+                .cancel(crate::t!("config-cancel"))
+                .danger()
+                .confirmed();
+            if confirmed {
+                self.pending_delete_backups = None;
+                match backup::delete_backups(&paths) {
+                    Ok(n) => {
+                        for p in &paths {
+                            self.backup_selected.remove(p);
+                        }
+                        self.backups_stale = true;
+                        self.toast(
+                            ToastTone::Success,
+                            crate::t!("config-deleted", count = n),
+                            None,
+                        );
+                    }
+                    Err(e) => {
+                        self.backups_stale = true;
+                        self.toast(
+                            ToastTone::Danger,
+                            crate::t!("config-delete-failed"),
+                            Some(format!("{e:#}")),
+                        );
+                    }
+                }
+            } else if ui.dialog_dismissed("delete-backups") {
+                self.pending_delete_backups = None;
+            } else if !ui.is_dialog_open("delete-backups") && !self.pending_open("delete-backups") {
+                self.pending_delete_backups = None;
+            }
+        }
     }
 
     fn import_sheet(&mut self, ui: &mut Ui<'_>) {
@@ -561,27 +712,23 @@ impl RsenvApp {
         let mut confirm = false;
         let mut cancel = false;
         ui.dialog("import")
-            .title("导入备份")
+            .title(crate::t!("config-import-title"))
             .children(|ui| {
                 ui.text(dr.path.display().to_string()).text_sm().muted().truncate().w_fill();
-                ui.field("导入模式").children(|ui| {
+                ui.field(crate::t!("config-import-mode")).children(|ui| {
                     ui.radio_group(&mut dr.mode).horizontal().children(|g| {
-                        g.item(ImportMode::Overwrite, "覆盖");
-                        g.item(ImportMode::Incremental, "增量");
+                        g.item(ImportMode::Overwrite, crate::t!("config-import-overwrite"));
+                        g.item(ImportMode::Incremental, crate::t!("config-import-incremental"));
                     });
                 });
                 ui.text(match dr.mode {
-                    ImportMode::Overwrite => {
-                        "覆盖：用备份替换本地设置、备用值、变量组与禁用状态，并写入备份中的全部变量（不删除当前多出的变量）。"
-                    }
-                    ImportMode::Incremental => {
-                        "增量：只补充缺失项；Path 类变量按项合并，已有的变量组与备用值保持不变。"
-                    }
+                    ImportMode::Overwrite => crate::t!("config-import-overwrite-desc"),
+                    ImportMode::Incremental => crate::t!("config-import-incremental-desc"),
                 })
                 .text_sm()
                 .muted();
-                ui.alert("导入前会自动备份当前配置。").primary().icon(IconName::Info);
-                ui.text("变更摘要").font_semibold();
+                ui.alert(crate::t!("config-import-backup-hint")).primary().icon(IconName::Info);
+                ui.text(crate::t!("config-import-summary")).font_semibold();
                 ui.column().w_fill().gap(2).children(|ui| {
                     for line in &plan.summary {
                         ui.text(format!("· {line}")).text_sm();
@@ -591,22 +738,26 @@ impl RsenvApp {
                 for op in &plan.system_ops {
                     op_lines.push(match op {
                         crate::core::model::EnvOp::Set { name, value } => {
-                            format!("[系统] 设置 {name} = {value}")
+                            crate::t!("config-op-system-set", name = name, value = value)
                         }
-                        crate::core::model::EnvOp::Delete { name } => format!("[系统] 删除 {name}"),
+                        crate::core::model::EnvOp::Delete { name } => {
+                            crate::t!("config-op-system-delete", name = name)
+                        }
                     });
                 }
                 for op in &plan.user_ops {
                     op_lines.push(match op {
                         crate::core::model::EnvOp::Set { name, value } => {
-                            format!("[用户] 设置 {name} = {value}")
+                            crate::t!("config-op-user-set", name = name, value = value)
                         }
-                        crate::core::model::EnvOp::Delete { name } => format!("[用户] 删除 {name}"),
+                        crate::core::model::EnvOp::Delete { name } => {
+                            crate::t!("config-op-user-delete", name = name)
+                        }
                     });
                 }
-                ui.text(format!("注册表操作（{} 项）", op_lines.len())).font_semibold();
+                ui.text(crate::t!("config-registry-ops", count = op_lines.len())).font_semibold();
                 if op_lines.is_empty() {
-                    ui.text("无需写入注册表").text_sm().muted();
+                    ui.text(crate::t!("config-registry-none")).text_sm().muted();
                 } else {
                     ui.scroll()
                         .w_fill()
@@ -623,11 +774,11 @@ impl RsenvApp {
                         });
                 }
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                    if ui.button("取消").clicked() {
+                    if ui.button(crate::t!("config-cancel")).clicked() {
                         cancel = true;
                     }
                     if ui
-                        .button("确认导入")
+                        .button(crate::t!("config-import-confirm"))
                         .primary()
                         .icon(IconName::Upload)
                         .loading(busy)
@@ -649,14 +800,15 @@ impl RsenvApp {
             let max = self.data.settings.backup_max_files;
             let pre_folder = self.export_folder();
             let pre_config = backup::with_export_time(self.current_config());
-            let settings = plan.settings.clone();
+            let mut settings = plan.settings.clone();
+            settings.language = self.data.settings.language;
             let alternatives = plan.alternatives.clone();
             let disabled = plan.disabled.clone();
             let groups = plan.groups.clone();
             let msg = if dr.mode == ImportMode::Overwrite {
-                "备份导入成功（覆盖）"
+                crate::t!("config-import-success-overwrite")
             } else {
-                "备份导入成功（增量）"
+                crate::t!("config-import-success-incremental")
             };
             let mut change = Change::new(msg)
                 .ops(Scope::System, plan.system_ops.clone())
@@ -701,15 +853,15 @@ impl RsenvApp {
         ui.dialog("backup-diff")
             .title(&st.title)
             .children(|ui| {
-                ui.text("Path 变量差异").font_semibold();
+                ui.text(crate::t!("config-diff-path")).font_semibold();
                 diff_view::path_diff_view(ui, &st.path_diffs, 160.0);
-                ui.text("其他配置差异").font_semibold();
+                ui.text(crate::t!("config-diff-other")).font_semibold();
                 diff_view::diff_view(ui, &st.json_rows, 300.0);
-                ui.text("红色为当前配置中移除/被替换的内容，绿色为备份中新增/替换后的内容。")
+                ui.text(crate::t!("config-diff-hint"))
                     .text_sm()
                     .muted();
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                    if ui.button("关闭").primary().clicked() {
+                    if ui.button(crate::t!("config-close")).primary().clicked() {
                         close = true;
                     }
                 });

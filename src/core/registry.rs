@@ -40,11 +40,13 @@ pub fn read_vars(scope: Scope) -> Result<Vec<RegVar>> {
     let key = match open(scope, false) {
         Ok(k) => k,
         Err(e) if e.kind() == io::ErrorKind::NotFound && scope == Scope::User => return Ok(Vec::new()),
-        Err(e) => return Err(e).with_context(|| format!("打开{}环境变量注册表失败", scope.label())),
+        Err(e) => {
+            return Err(e).with_context(|| crate::t!("core-reg-open-failed", scope = scope.label()));
+        }
     };
     let mut out = Vec::new();
     for item in key.enum_values() {
-        let (name, raw) = item.with_context(|| format!("枚举{}环境变量失败", scope.label()))?;
+        let (name, raw) = item.with_context(|| crate::t!("core-reg-enum-failed", scope = scope.label()))?;
         let expand = match raw.vtype {
             REG_EXPAND_SZ => true,
             REG_SZ => false,
@@ -75,13 +77,13 @@ fn pick_type(existing: Option<RegType>, value: &str) -> RegType {
 pub fn validate_name(name: &str) -> Result<()> {
     let n = name.trim();
     if n.is_empty() {
-        anyhow::bail!("变量名不能为空");
+        anyhow::bail!("{}", crate::t!("core-var-name-empty"));
     }
     if n.contains('=') || n.contains('\0') {
-        anyhow::bail!("变量名不能包含 '=' 或空字符");
+        anyhow::bail!("{}", crate::t!("core-var-name-invalid"));
     }
     if n.chars().count() > 255 {
-        anyhow::bail!("变量名过长");
+        anyhow::bail!("{}", crate::t!("core-var-name-too-long"));
     }
     Ok(())
 }
@@ -117,9 +119,12 @@ pub fn apply_direct(scope: Scope, ops: &[EnvOp]) -> Result<()> {
 
 fn map_io(scope: Scope, e: io::Error) -> anyhow::Error {
     if e.kind() == io::ErrorKind::PermissionDenied {
-        anyhow::anyhow!("权限不足：无法写入{}环境变量", scope.label())
+        anyhow::anyhow!("{}", crate::t!("core-reg-permission-denied", scope = scope.label()))
     } else {
-        anyhow::anyhow!("写入{}环境变量失败: {e}", scope.label())
+        anyhow::anyhow!(
+            "{}",
+            crate::t!("core-reg-write-failed", scope = scope.label(), error = e.to_string())
+        )
     }
 }
 

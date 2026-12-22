@@ -93,7 +93,7 @@ pub struct RsenvApp {
     pub gate_folder: PathBuf,
     pub toasts: Vec<ToastMsg>,
     pub pending_effects: Vec<Effect>,
-    pub applied_theme: Option<(ThemeMode, String)>,
+    pub applied_theme: Option<(ThemeMode, String, crate::core::model::Language)>,
 
     // ---------------- 主页
     pub query: String,
@@ -127,6 +127,10 @@ pub struct RsenvApp {
     pub pending_import: Option<PendingImport>,
     pub backup_diff: Option<BackupDiffState>,
     pub pending_cleanup: bool,
+    /// 备份列表中勾选的备份文件路径
+    pub backup_selected: HashSet<PathBuf>,
+    /// 待确认删除的备份路径
+    pub pending_delete_backups: Option<Vec<PathBuf>>,
 }
 
 impl RsenvApp {
@@ -136,7 +140,10 @@ impl RsenvApp {
         let data = store.load();
         let (snap, snap_err) = match Snapshot::load() {
             Ok(s) => (s, None),
-            Err(e) => (Snapshot::default(), Some(format!("读取环境变量失败: {e:#}"))),
+            Err(e) => (
+                Snapshot::default(),
+                Some(crate::t!("app-load-env-failed", error = format!("{e:#}"))),
+            ),
         };
         let gate = if data.ui.first_use_done { Gate::Done } else { Gate::Pending };
         let hex_input = data.settings.primary_color.clone();
@@ -182,6 +189,8 @@ impl RsenvApp {
             pending_import: None,
             backup_diff: None,
             pending_cleanup: false,
+            backup_selected: HashSet::new(),
+            pending_delete_backups: None,
         }
     }
 
@@ -197,7 +206,11 @@ impl RsenvApp {
 
     pub fn save_store(&mut self) {
         if let Err(e) = self.store.save(&self.data) {
-            self.toast(ToastTone::Danger, "保存本地配置失败", Some(format!("{e:#}")));
+            self.toast(
+                ToastTone::Danger,
+                crate::t!("app-save-local-failed"),
+                Some(format!("{e:#}")),
+            );
         }
     }
 
@@ -207,7 +220,9 @@ impl RsenvApp {
                 self.snap = s;
                 self.snap_err = None;
             }
-            Err(e) => self.snap_err = Some(format!("读取环境变量失败: {e:#}")),
+            Err(e) => {
+                self.snap_err = Some(crate::t!("app-load-env-failed", error = format!("{e:#}")))
+            }
         }
     }
 
@@ -216,7 +231,7 @@ impl RsenvApp {
         self.path_cache.clear();
         self.prune_path_edits();
         self.is_admin = elevation::is_elevated();
-        self.toast(ToastTone::Info, "已刷新", None);
+        self.toast(ToastTone::Info, crate::t!("app-refreshed"), None);
     }
 
     /// 丢弃与最新数据一致的 Path 编辑；保留尚未保存的编辑。
@@ -240,11 +255,11 @@ impl RsenvApp {
     /// 提交一次注册表/本地数据变更。门禁未完成或已有变更在执行时拒绝。
     pub fn submit(&mut self, change: Change) -> bool {
         if self.gate != Gate::Done {
-            self.toast(ToastTone::Warning, "首次备份完成前不能修改环境变量", None);
+            self.toast(ToastTone::Warning, crate::t!("app-gate-readonly-toast"), None);
             return false;
         }
         if !self.tasks.apply(change) {
-            self.toast(ToastTone::Warning, "正在执行其他操作，请稍候", None);
+            self.toast(ToastTone::Warning, crate::t!("app-busy"), None);
             return false;
         }
         true
@@ -282,7 +297,7 @@ impl RsenvApp {
     fn auto_backup(&mut self) {
         let folder = self.data.settings.default_export_folder.trim().to_string();
         if folder.is_empty() {
-            self.toast(ToastTone::Warning, "未设置默认导出文件夹，已跳过自动备份", None);
+            self.toast(ToastTone::Warning, crate::t!("app-auto-backup-no-folder"), None);
             return;
         }
         let config = backup::with_export_time(backup::build_config(&self.data, &self.snap));
@@ -322,7 +337,11 @@ impl RsenvApp {
                 });
                 self.pending_effects.push(Effect::OpenDialog("import"));
             }
-            Err(e) => self.toast(ToastTone::Danger, "无法读取备份文件", Some(format!("{e:#}"))),
+            Err(e) => self.toast(
+                ToastTone::Danger,
+                crate::t!("app-backup-read-failed"),
+                Some(format!("{e:#}")),
+            ),
         }
     }
 
@@ -383,14 +402,14 @@ impl RsenvApp {
                             self.prune_path_edits();
                             self.toast(
                                 ToastTone::Warning,
-                                "操作已取消",
-                                Some("用户拒绝了 UAC 授权，环境变量未修改".into()),
+                                crate::t!("app-op-cancelled"),
+                                Some(crate::t!("app-op-cancelled-desc").to_string()),
                             );
                         }
                         Err(ApplyError::Failed(msg)) => {
                             let _ = on_success;
                             self.prune_path_edits();
-                            self.toast(ToastTone::Danger, "操作失败", Some(msg));
+                            self.toast(ToastTone::Danger, crate::t!("app-op-failed"), Some(msg));
                         }
                     }
                 }
@@ -410,8 +429,11 @@ impl RsenvApp {
                             self.pending_effects.push(Effect::CloseDialog("gate"));
                             self.toast(
                                 ToastTone::Success,
-                                "首次备份已完成",
-                                Some(format!("已备份当前环境变量到 {}", r.path.display())),
+                                crate::t!("app-initial-done"),
+                                Some(crate::t!(
+                                    "app-initial-done-desc",
+                                    path = r.path.display().to_string()
+                                )),
                             );
                         }
                         Err(e) => {
@@ -422,26 +444,34 @@ impl RsenvApp {
                     BackupKind::Manual => match result {
                         Ok(r) => {
                             if let Err(e) = platform::reveal_in_explorer(&r.path) {
-                                self.toast(ToastTone::Danger, "无法定位备份文件", Some(format!("{e:#}")));
+                                self.toast(
+                                    ToastTone::Danger,
+                                    crate::t!("app-backup-reveal-failed"),
+                                    Some(format!("{e:#}")),
+                                );
                             }
                             self.backups_stale = true;
                             self.pending_effects.push(Effect::RefreshBackups);
                             self.toast(
                                 ToastTone::Success,
-                                "备份已导出",
+                                crate::t!("app-backup-exported"),
                                 Some(r.path.display().to_string()),
                             );
                         }
-                        Err(e) => self.toast(ToastTone::Danger, "导出备份失败", Some(e)),
+                        Err(e) => {
+                            self.toast(ToastTone::Danger, crate::t!("app-backup-export-failed"), Some(e))
+                        }
                     },
                     BackupKind::Auto => {
                         if let Err(e) = result {
-                            self.toast(ToastTone::Danger, "自动备份失败", Some(e));
+                            self.toast(ToastTone::Danger, crate::t!("app-auto-backup-failed"), Some(e));
                         }
                     }
                 },
                 TaskDone::Backups { folder, result } => match result {
                     Ok(list) => {
+                        let present: HashSet<&PathBuf> = list.iter().map(|b| &b.path).collect();
+                        self.backup_selected.retain(|p| present.contains(p));
                         self.backups = Some((folder, list));
                         self.backups_error = None;
                         self.backups_stale = false;
@@ -456,23 +486,25 @@ impl RsenvApp {
                     Ok(c) => {
                         self.backups_stale = true;
                         if c.removed.is_empty() {
-                            self.toast(ToastTone::Info, "没有发现重复的备份文件", None);
+                            self.toast(ToastTone::Info, crate::t!("app-cleanup-none"), None);
                         } else {
-                            let mut desc = format!("共 {} 组重复", c.duplicate_groups);
-                            if c.current_match_removed > 0 {
-                                desc.push_str(&format!(
-                                    "，其中 {} 个与当前配置相同",
-                                    c.current_match_removed
-                                ));
-                            }
+                            let desc = if c.current_match_removed > 0 {
+                                crate::t!(
+                                    "app-cleanup-desc-current",
+                                    groups = c.duplicate_groups,
+                                    current = c.current_match_removed
+                                )
+                            } else {
+                                crate::t!("app-cleanup-desc-groups", groups = c.duplicate_groups)
+                            };
                             self.toast(
                                 ToastTone::Success,
-                                format!("已清理 {} 个重复备份文件", c.removed.len()),
+                                crate::t!("app-cleanup-done", count = c.removed.len()),
                                 Some(desc),
                             );
                         }
                     }
-                    Err(e) => self.toast(ToastTone::Danger, "清理失败", Some(e)),
+                    Err(e) => self.toast(ToastTone::Danger, crate::t!("app-cleanup-failed"), Some(e)),
                 },
             }
         }
@@ -500,6 +532,7 @@ impl RsenvApp {
         let key = (
             self.data.settings.theme,
             self.data.settings.primary_color.clone(),
+            self.data.settings.language,
         );
         if self.applied_theme.as_ref() == Some(&key) {
             return;
@@ -508,6 +541,7 @@ impl RsenvApp {
         let rgb = crate::core::model::parse_color_u32(&key.1).unwrap_or(0x2563eb);
         let accent = Color::hex(rgb);
         ui.set_themes(app_theme(false, accent), app_theme(true, accent));
+        ui.set_locale(crate::i18n::locale_for_cpui(key.2));
         ui.set_appearance(match key.0 {
             ThemeMode::Light => Appearance::Light,
             ThemeMode::Dark => Appearance::Dark,
@@ -544,7 +578,11 @@ impl RsenvApp {
     fn handle_file_dialogs(&mut self, ui: &mut Ui<'_>) {
         if let Some(p) = ui.file_dialog_result("gate-folder").and_then(|s| s.first().cloned()) {
             if !p.is_dir() {
-                self.toast(ToastTone::Danger, "所选路径不是文件夹", Some(p.display().to_string()));
+                self.toast(
+                    ToastTone::Danger,
+                    crate::t!("app-not-folder"),
+                    Some(p.display().to_string()),
+                );
             } else {
                 self.pending_effects.push(Effect::CloseDialog("gate"));
                 self.start_initial_backup(p);
@@ -552,13 +590,21 @@ impl RsenvApp {
         }
         if let Some(p) = ui.file_dialog_result("export-folder").and_then(|s| s.first().cloned()) {
             if !p.is_dir() {
-                self.toast(ToastTone::Danger, "所选路径不是文件夹", Some(p.display().to_string()));
+                self.toast(
+                    ToastTone::Danger,
+                    crate::t!("app-not-folder"),
+                    Some(p.display().to_string()),
+                );
             } else {
                 self.data.settings.default_export_folder = p.to_string_lossy().into_owned();
                 self.save_store();
                 self.backups_stale = true;
                 self.backup_page = 0;
-                self.toast(ToastTone::Success, "已更新默认导出位置", Some(p.display().to_string()));
+                self.toast(
+                    ToastTone::Success,
+                    crate::t!("app-export-folder-updated"),
+                    Some(p.display().to_string()),
+                );
             }
         }
         if let Some(p) = ui.file_dialog_result("import-file").and_then(|s| s.first().cloned()) {
@@ -571,7 +617,11 @@ impl RsenvApp {
             if self.page == Page::Config {
                 self.begin_import(p);
             } else {
-                self.toast(ToastTone::Info, "请到「配置」页面导入备份文件", Some(p.display().to_string()));
+                self.toast(
+                    ToastTone::Info,
+                    crate::t!("app-import-in-config"),
+                    Some(p.display().to_string()),
+                );
             }
         }
     }
@@ -601,10 +651,10 @@ impl RsenvApp {
             .children(|ui| {
                 let mut page = self.page;
                 let changed = ui.segmented(&mut page).children(|g| {
-                    g.item(Page::Env, "环境变量").icon(IconName::KeyValue);
-                    g.item(Page::Path, "Path 变量").icon(IconName::Folder);
-                    g.item(Page::Groups, "变量组").icon(IconName::Layers);
-                    g.item(Page::Config, "配置").icon(IconName::Settings);
+                    g.item(Page::Env, crate::t!("app-nav-env")).icon(IconName::KeyValue);
+                    g.item(Page::Path, crate::t!("app-nav-path")).icon(IconName::Folder);
+                    g.item(Page::Groups, crate::t!("app-nav-groups")).icon(IconName::Layers);
+                    g.item(Page::Config, crate::t!("app-nav-config")).icon(IconName::Settings);
                 });
                 if changed {
                     self.page = page;
@@ -614,7 +664,7 @@ impl RsenvApp {
                     Page::Env | Page::Path => {
                         let search = ui
                             .text_input(&mut self.query)
-                            .placeholder("搜索变量名或值")
+                            .placeholder(crate::t!("app-search-vars"))
                             .icon(IconName::Search)
                             .clearable()
                             .w(240)
@@ -622,17 +672,17 @@ impl RsenvApp {
                         if focus_search {
                             ui.focus(&search);
                         }
-                        if ui.button("刷新").icon(IconName::Refresh).clicked() {
+                        if ui.button(crate::t!("app-refresh")).icon(IconName::Refresh).clicked() {
                             refresh = true;
                         }
-                        if ui.button("路径检测").icon(IconName::FileSearch).clicked() {
+                        if ui.button(crate::t!("app-check-paths")).icon(IconName::FileSearch).clicked() {
                             check = true;
                         }
                     }
                     Page::Groups => {
                         let search = ui
                             .text_input(&mut self.group_query)
-                            .placeholder("搜索变量组")
+                            .placeholder(crate::t!("app-search-groups"))
                             .icon(IconName::Search)
                             .clearable()
                             .w(240)
@@ -640,7 +690,7 @@ impl RsenvApp {
                         if focus_search {
                             ui.focus(&search);
                         }
-                        if ui.button("添加变量组").icon(IconName::Plus).clicked() {
+                        if ui.button(crate::t!("app-add-group")).icon(IconName::Plus).clicked() {
                             add_group = true;
                         }
                     }
@@ -653,7 +703,7 @@ impl RsenvApp {
                     .ghost()
                     .small()
                     .tab_stop(false)
-                    .tooltip("最小化")
+                    .tooltip(crate::t!("app-minimize"))
                     .clicked()
                 {
                     minimize = true;
@@ -670,7 +720,11 @@ impl RsenvApp {
                     .small()
                     .tab_stop(false)
                     .maximize_button()
-                    .tooltip(if maximized { "还原" } else { "最大化" })
+                    .tooltip(if maximized {
+                        crate::t!("app-restore")
+                    } else {
+                        crate::t!("app-maximize")
+                    })
                     .clicked()
                 {
                     toggle_maximize = true;
@@ -682,7 +736,7 @@ impl RsenvApp {
                     .ghost()
                     .small()
                     .tab_stop(false)
-                    .tooltip("关闭")
+                    .tooltip(crate::t!("app-close"))
                     .clicked()
                 {
                     close = true;
@@ -737,38 +791,44 @@ impl RsenvApp {
             .border(1, t.border)
             .children(|ui| {
                 if !self.is_admin {
-                    let r = ui.badge("非管理员").warning().icon(IconName::Shield).response();
-                    ui.tooltip(&r, "当前为非管理员身份，修改系统变量时将弹出 UAC 授权窗口");
+                    let r = ui
+                        .badge(crate::t!("app-non-admin"))
+                        .warning()
+                        .icon(IconName::Shield)
+                        .response();
+                    ui.tooltip(&r, crate::t!("app-non-admin-tip"));
                 }
                 if self.page == Page::Env {
-                    ui.text(format!(
-                        "共 {} 项（系统 {} · 用户 {}）",
-                        system + user,
-                        system,
-                        user
+                    ui.text(crate::t!(
+                        "app-stat-vars",
+                        total = system + user,
+                        system = system,
+                        user = user
                     ))
                     .text_sm()
                     .muted();
                 }
                 if self.page == Page::Path {
-                    ui.text(format!(
-                        "共 {} 条路径（系统 {} · 用户 {}）",
-                        sys_paths + usr_paths,
-                        sys_paths,
-                        usr_paths
+                    ui.text(crate::t!(
+                        "app-stat-paths",
+                        total = sys_paths + usr_paths,
+                        system = sys_paths,
+                        user = usr_paths
                     ))
                     .text_sm()
                     .muted();
                 }
                 if self.page == Page::Groups && !self.data.groups.is_empty() {
-                    ui.text(format!("共 {} 个变量组", self.data.groups.len()))
+                    ui.text(crate::t!("app-stat-groups", count = self.data.groups.len()))
                         .text_sm()
                         .muted();
                 }
                 if self.page == Page::Config {
                     if let Some((_, list)) = &self.backups {
                         if !list.is_empty() {
-                            ui.text(format!("共 {} 个备份", list.len())).text_sm().muted();
+                            ui.text(crate::t!("app-stat-backups", count = list.len()))
+                                .text_sm()
+                                .muted();
                         }
                     }
                 }
@@ -776,8 +836,16 @@ impl RsenvApp {
                 if self.page == Page::Env {
                     let mut lm = self.data.settings.layout_mode;
                     let changed = ui.segmented(&mut lm).small().children(|g| {
-                        g.item(crate::core::model::LayoutMode::Card, "卡片").icon(IconName::Modules);
-                        g.item(crate::core::model::LayoutMode::Table, "表格").icon(IconName::Table);
+                        g.item(
+                            crate::core::model::LayoutMode::Card,
+                            crate::t!("app-layout-card"),
+                        )
+                        .icon(IconName::Modules);
+                        g.item(
+                            crate::core::model::LayoutMode::Table,
+                            crate::t!("app-layout-table"),
+                        )
+                        .icon(IconName::Table);
                     });
                     if changed {
                         self.data.settings.layout_mode = lm;
@@ -804,7 +872,7 @@ impl RsenvApp {
                     .border(1, t.border)
                     .children(|ui| {
                         ui.spinner().size(16);
-                        ui.text("正在备份当前环境变量（首次使用必须备份），完成前应用为只读状态…");
+                        ui.text(crate::t!("app-gate-running"));
                     });
             }
             Gate::Failed(err) => {
@@ -818,16 +886,25 @@ impl RsenvApp {
                     .bg(t.danger.alpha(0.12))
                     .border(1, t.border)
                     .children(|ui| {
-                        ui.alert("首次备份未完成，应用处于只读状态，无法修改环境变量。")
-                            .title("首次备份失败")
+                        ui.alert(crate::t!("app-gate-alert"))
+                            .title(crate::t!("app-gate-failed-title"))
                             .danger()
                             .icon(IconName::Shield);
                         ui.text(err.clone()).text_sm().muted();
                         ui.row().gap(8).children(|ui| {
-                            if ui.button("重试").primary().icon(IconName::Refresh).clicked() {
+                            if ui
+                                .button(crate::t!("app-retry"))
+                                .primary()
+                                .icon(IconName::Refresh)
+                                .clicked()
+                            {
                                 retry = true;
                             }
-                            if ui.button("选择其他文件夹").icon(IconName::FolderOpen).clicked() {
+                            if ui
+                                .button(crate::t!("app-choose-folder"))
+                                .icon(IconName::FolderOpen)
+                                .clicked()
+                            {
                                 choose = true;
                             }
                         });
@@ -839,7 +916,7 @@ impl RsenvApp {
                 if choose {
                     ui.show_file_dialog(
                         "gate-folder",
-                        cpui::FileDialog::open_folder().title("选择首次备份的保存文件夹"),
+                        cpui::FileDialog::open_folder().title(crate::t!("app-gate-choose-folder")),
                     );
                 }
             }
@@ -857,26 +934,40 @@ impl RsenvApp {
         };
         let mut retry = false;
         let mut choose = false;
-        ui.dialog("gate").title("首次备份失败").children(|ui| {
-            ui.text("环境变量操作有风险，首次使用必须先完成一次备份。").font_semibold();
-            ui.text("备份完成前应用为只读状态，不能修改任何环境变量。").muted().text_sm();
-            ui.alert(&err).danger().icon(IconName::Error);
-            ui.text(format!("上次尝试保存到：{}", self.gate_folder.display()))
+        ui.dialog("gate")
+            .title(crate::t!("app-gate-failed-title"))
+            .children(|ui| {
+                ui.text(crate::t!("app-gate-dialog-lead")).font_semibold();
+                ui.text(crate::t!("app-gate-dialog-note")).muted().text_sm();
+                ui.alert(&err).danger().icon(IconName::Error);
+                ui.text(crate::t!(
+                    "app-gate-last-folder",
+                    path = self.gate_folder.display().to_string()
+                ))
                 .text_sm()
                 .muted()
                 .selectable();
-            ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                if ui.button("关闭").clicked() {
-                    ui.close_dialog("gate");
-                }
-                if ui.button("选择其他文件夹").icon(IconName::FolderOpen).clicked() {
-                    choose = true;
-                }
-                if ui.button("重试").primary().icon(IconName::Refresh).clicked() {
-                    retry = true;
-                }
+                ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if ui.button(crate::t!("app-close")).clicked() {
+                        ui.close_dialog("gate");
+                    }
+                    if ui
+                        .button(crate::t!("app-choose-folder"))
+                        .icon(IconName::FolderOpen)
+                        .clicked()
+                    {
+                        choose = true;
+                    }
+                    if ui
+                        .button(crate::t!("app-retry"))
+                        .primary()
+                        .icon(IconName::Refresh)
+                        .clicked()
+                    {
+                        retry = true;
+                    }
+                });
             });
-        });
         if retry {
             let folder = backup::default_folder();
             ui.close_dialog("gate");
@@ -885,7 +976,7 @@ impl RsenvApp {
         if choose {
             ui.show_file_dialog(
                 "gate-folder",
-                cpui::FileDialog::open_folder().title("选择首次备份的保存文件夹"),
+                cpui::FileDialog::open_folder().title(crate::t!("app-gate-choose-folder")),
             );
         }
     }
@@ -936,6 +1027,7 @@ impl App for RsenvApp {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        crate::i18n::set_locale(self.data.settings.language);
         self.sample_window_state(ui);
         self.process_tasks();
         self.drain_effects(ui);

@@ -76,18 +76,20 @@ pub fn is_backup_value(v: &Value) -> bool {
 }
 
 pub fn read_backup(path: &Path) -> Result<Value> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("读取失败: {}", path.display()))?;
+    let text = std::fs::read_to_string(path)
+        .with_context(|| crate::t!("core-read-failed", path = path.display().to_string()))?;
     let text = text.trim_start_matches('\u{feff}');
-    let v: Value = serde_json::from_str(text).context("不是有效的 JSON 文件")?;
+    let v: Value = serde_json::from_str(text).context(crate::t!("core-invalid-json"))?;
     if !is_backup_value(&v) {
-        bail!("不是有效的备份文件（缺少 env_vars）");
+        bail!("{}", crate::t!("core-invalid-backup-file"));
     }
     Ok(v)
 }
 
 pub fn write_json(path: &Path, v: &Value) -> Result<()> {
     let text = serde_json::to_string_pretty(v)?;
-    std::fs::write(path, text).with_context(|| format!("写入失败: {}", path.display()))
+    std::fs::write(path, text)
+        .with_context(|| crate::t!("core-write-failed", path = path.display().to_string()))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -99,12 +101,13 @@ pub struct ExportResult {
 /// 导出到目录并按 `max_files` 轮转（旧文件移入回收站）。目录不存在时自动创建。
 pub fn export_to_folder(folder: &Path, name: &str, v: &Value, max_files: u32) -> Result<ExportResult> {
     if folder.as_os_str().is_empty() {
-        bail!("未设置默认导出文件夹");
+        bail!("{}", crate::t!("core-no-export-folder"));
     }
     if folder.exists() && !folder.is_dir() {
-        bail!("导出路径不是文件夹: {}", folder.display());
+        bail!("{}", crate::t!("core-export-not-folder", path = folder.display().to_string()));
     }
-    std::fs::create_dir_all(folder).with_context(|| format!("创建文件夹失败: {}", folder.display()))?;
+    std::fs::create_dir_all(folder)
+        .with_context(|| crate::t!("core-create-dir-failed", path = folder.display().to_string()))?;
     let path = folder.join(name);
     write_json(&path, v)?;
     let removed = rotate(folder, max_files)?;
@@ -175,7 +178,7 @@ fn count_path_items(vars: &[VarEntry]) -> usize {
 /// 列出目录中的有效备份，最新在前。
 pub fn list_backups(folder: &Path) -> Result<Vec<BackupInfo>> {
     if !folder.is_dir() {
-        bail!("文件夹不存在: {}", folder.display());
+        bail!("{}", crate::t!("core-folder-missing", path = folder.display().to_string()));
     }
     let mut out = Vec::new();
     for entry in std::fs::read_dir(folder)? {
@@ -245,6 +248,16 @@ pub struct CleanupResult {
     pub removed: Vec<PathBuf>,
     pub duplicate_groups: usize,
     pub current_match_removed: usize,
+}
+
+/// 将指定备份文件移入回收站。
+pub fn delete_backups(paths: &[PathBuf]) -> Result<usize> {
+    let mut n = 0;
+    for p in paths {
+        trash(p)?;
+        n += 1;
+    }
+    Ok(n)
 }
 
 /// 内容相同（忽略 exportTime）的备份只保留最新一份，其余移入回收站。
@@ -327,15 +340,15 @@ fn plan_overwrite(backup: &Value, data: &AppData, snap: &Snapshot) -> ImportPlan
         if !folder_usable(&plan.settings.default_export_folder) {
             plan.settings.default_export_folder = keep_folder;
         }
-        plan.summary.push("设置已覆盖".into());
+        plan.summary.push(crate::t!("core-import-settings-overwritten").into());
     }
     if let Some(a) = backup.get("var_alternatives") {
         plan.alternatives = alternatives_from_value(a);
-        plan.summary.push("备用值已覆盖".into());
+        plan.summary.push(crate::t!("core-import-alternatives-overwritten").into());
     }
     if let Some(g) = backup.get("groups") {
         plan.groups = groups_from_value(g);
-        plan.summary.push(format!("变量组 {} 个", plan.groups.len()));
+        plan.summary.push(crate::t!("core-import-groups", n = plan.groups.len()));
     }
     if let Some(d) = backup.get("disabled_vars") {
         plan.disabled = disabled_from_value(d);
@@ -358,7 +371,11 @@ fn plan_overwrite(backup: &Value, data: &AppData, snap: &Snapshot) -> ImportPlan
             ops_mut(&mut plan, scope).push(EnvOp::set(e.name, e.value));
             changed += 1;
         }
-        plan.summary.push(format!("{}变量写入 {changed} 个", scope.label()));
+        plan.summary.push(crate::t!(
+            "core-import-vars-written",
+            scope = scope.label(),
+            n = changed
+        ));
     }
     plan
 }
@@ -451,10 +468,18 @@ fn plan_incremental(backup: &Value, data: &AppData, snap: &Snapshot) -> ImportPl
                 }
             }
         }
-        plan.summary.push(format!("{}变量新增 {added} 个，Path 合并 {merged} 个", scope.label()));
+        plan.summary.push(crate::t!(
+            "core-import-vars-added",
+            scope = scope.label(),
+            added = added,
+            merged = merged
+        ));
     }
-    plan.summary.push(format!(
-        "备用值新增 {alt_added} 项，禁用变量新增 {disabled_added} 项，变量组新增 {groups_added} 个"
+    plan.summary.push(crate::t!(
+        "core-import-summary",
+        alts = alt_added,
+        disabled = disabled_added,
+        groups = groups_added
     ));
     plan
 }

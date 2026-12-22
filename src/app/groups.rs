@@ -57,20 +57,20 @@ impl RsenvApp {
         ui.scroll().fill().p(20).children(|ui| {
             ui.column().w_fill().gap(12).children(|ui| {
                 if groups.is_empty() {
-                    ui.empty("暂无变量组")
+                    ui.empty(crate::t!("groups-empty-title"))
                         .icon(IconName::Layers)
-                        .description("将一组相关的环境变量保存为变量组，可在不同方案间快速切换")
+                        .description(crate::t!("groups-empty-desc"))
                         .children(|ui| {
-                            if ui.button("立即创建").icon(IconName::Plus).clicked() {
+                            if ui.button(crate::t!("groups-new")).icon(IconName::Plus).clicked() {
                                 add = true;
                             }
                         });
                 } else if filtered.is_empty() {
-                    ui.empty("未找到匹配的变量组")
+                    ui.empty(crate::t!("groups-no-match"))
                         .icon(IconName::Search)
-                        .description("换个关键词试试")
+                        .description(crate::t!("groups-no-match-desc"))
                         .children(|ui| {
-                            if ui.button("清除搜索").clicked() {
+                            if ui.button(crate::t!("groups-clear-search")).clicked() {
                                 clear = true;
                             }
                         });
@@ -107,18 +107,18 @@ impl RsenvApp {
                     ui.text(&g.name).font_semibold();
                     match g.scope {
                         Scope::System => {
-                            ui.badge("系统").warning();
+                            ui.badge(crate::t!("groups-system")).warning();
                         }
                         Scope::User => {
-                            ui.badge("用户").primary();
+                            ui.badge(crate::t!("groups-user")).primary();
                         }
                     }
-                    ui.badge(format!("{} 个变量", g.variables.len()));
+                    ui.badge(crate::t!("groups-var-count", count = g.variables.len()));
                     ui.spacer();
-                    if ui.button("编辑").icon(IconName::Edit).small().clicked() {
+                    if ui.button(crate::t!("groups-edit")).icon(IconName::Edit).small().clicked() {
                         acts.push(GroupAct::EditGroup);
                     }
-                    if ui.button("删除").icon(IconName::Trash).small().clicked() {
+                    if ui.button(crate::t!("groups-delete")).icon(IconName::Trash).small().clicked() {
                         acts.push(GroupAct::DeleteGroup);
                     }
                 });
@@ -131,10 +131,10 @@ impl RsenvApp {
                 }
                 ui.separator();
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text("方案列表：").text_sm().muted();
+                    ui.text(crate::t!("groups-schemes")).text_sm().muted();
                     ui.spacer();
                     if ui
-                        .button("添加方案")
+                        .button(crate::t!("groups-add-scheme"))
                         .icon(IconName::Plus)
                         .small()
                         .clicked()
@@ -143,7 +143,7 @@ impl RsenvApp {
                     }
                 });
                 if g.schemes.is_empty() {
-                    ui.text("还没有方案哦").text_sm().muted();
+                    ui.text(crate::t!("groups-no-schemes")).text_sm().muted();
                 } else {
                     ui.column().w_fill().gap(6).children(|ui| {
                         for s in &g.schemes {
@@ -159,14 +159,14 @@ impl RsenvApp {
                                     .rounded(t.radius)
                                     .children(|ui| {
                                         if active {
-                                            ui.badge("当前").success();
+                                            ui.badge(crate::t!("groups-active")).success();
                                         }
                                         ui.text(&s.name).font_medium();
                                         let n = s.values.values().filter(|v| !v.is_empty()).count();
-                                        ui.text(format!("{n} 个变量")).text_sm().muted();
+                                        ui.text(crate::t!("groups-var-count", count = n)).text_sm().muted();
                                         ui.spacer();
                                         if ui
-                                            .button("应用")
+                                            .button(crate::t!("groups-apply"))
                                             .small()
                                             .icon(IconName::Check)
                                             .disabled(active)
@@ -174,14 +174,14 @@ impl RsenvApp {
                                         {
                                             acts.push(GroupAct::ApplyScheme(s.id.clone()));
                                         }
-                                        if ui.button("编辑").small().icon(IconName::Edit).clicked() {
+                                        if ui.button(crate::t!("groups-edit")).small().icon(IconName::Edit).clicked() {
                                             acts.push(GroupAct::EditScheme(s.id.clone()));
                                         }
-                                        if ui.button("复制").small().icon(IconName::Copy).clicked() {
+                                        if ui.button(crate::t!("groups-copy")).small().icon(IconName::Copy).clicked() {
                                             acts.push(GroupAct::CopyScheme(s.id.clone()));
                                         }
                                         if ui
-                                            .button("删除")
+                                            .button(crate::t!("groups-delete"))
                                             .small()
                                             .icon(IconName::Trash)
                                             .clicked()
@@ -224,7 +224,11 @@ impl RsenvApp {
                         target.schemes.push(copy);
                     }
                     self.save_store();
-                    self.toast(ToastTone::Success, format!("已复制方案 \"{name}\""), None);
+                    self.toast(
+                        ToastTone::Success,
+                        crate::t!("groups-scheme-copied", name = name.as_str()),
+                        None,
+                    );
                 }
             }
             GroupAct::DeleteScheme(id) => {
@@ -252,7 +256,7 @@ impl RsenvApp {
         let gid = g.id.clone();
         let sid = s.id.clone();
         let scope = g.scope;
-        let msg = format!("变量组 \"{}\" 已切换至方案 \"{}\"", g.name, s.name);
+        let msg = crate::t!("groups-switched", group = g.name.as_str(), scheme = s.name.as_str());
         let mut change = Change::new(msg);
         if !ops.is_empty() {
             change = change.ops(scope, ops);
@@ -333,7 +337,11 @@ impl RsenvApp {
         let Some(mut dr) = self.group_draft.take() else {
             return;
         };
-        let title = if dr.id.is_some() { "编辑变量组" } else { "添加变量组" };
+        let title = if dr.id.is_some() {
+            crate::t!("groups-title-edit")
+        } else {
+            crate::t!("groups-title-new")
+        };
         ui.dialog("group-sheet")
             .title(title)
             .children(|ui| {
@@ -353,21 +361,21 @@ impl RsenvApp {
             ui.alert(&err).danger().icon(IconName::Error);
         }
         ui.column().w_fill().gap(12).children(|ui| {
-                ui.field("组名").required().children(|ui| {
-                    ui.text_input(&mut dr.name).placeholder("例如 Java 环境");
+                ui.field(crate::t!("groups-field-name")).required().children(|ui| {
+                    ui.text_input(&mut dr.name).placeholder(crate::t!("groups-name-placeholder"));
                 });
-                ui.field("作用域").children(|ui| {
+                ui.field(crate::t!("groups-field-scope")).children(|ui| {
                     ui.radio_group(&mut dr.scope).horizontal().children(|g| {
-                        g.item(Scope::User, "用户");
-                        g.item(Scope::System, "系统");
+                        g.item(Scope::User, crate::t!("groups-user"));
+                        g.item(Scope::System, crate::t!("groups-system"));
                     });
                 });
-                ui.field("变量名")
-                    .description("选择该组包含的环境变量")
+                ui.field(crate::t!("groups-field-vars"))
+                    .description(crate::t!("groups-vars-desc"))
                     .children(|ui| {
                         let submitted = ui
                             .text_input(&mut dr.var_input)
-                            .placeholder("输入变量名，例如 JAVA_HOME")
+                            .placeholder(crate::t!("groups-var-placeholder"))
                             .mono()
                             .submitted();
                         let query = dr.var_input.trim().to_lowercase();
@@ -399,10 +407,15 @@ impl RsenvApp {
                         let mut add_clicked = false;
                         let mut add_all_clicked = false;
                         ui.row().w_fill().gap(8).mt(4).children(|ui| {
-                            if ui.button("添加").icon(IconName::Plus).small().clicked() {
+                            if ui
+                                .button(crate::t!("groups-add"))
+                                .icon(IconName::Plus)
+                                .small()
+                                .clicked()
+                            {
                                 add_clicked = true;
                             }
-                            if ui.button("添加全部").small().clicked() {
+                            if ui.button(crate::t!("groups-add-all")).small().clicked() {
                                 add_all_clicked = true;
                             }
                         });
@@ -444,11 +457,11 @@ impl RsenvApp {
         let mut save = false;
         let mut cancel = false;
         ui.row().w_fill().gap(8).justify_end().children(|ui| {
-            if ui.button("取消").clicked() {
+            if ui.button(crate::t!("groups-cancel")).clicked() {
                 cancel = true;
             }
             if ui
-                .button("保存")
+                .button(crate::t!("common-save"))
                 .primary()
                 .icon(IconName::Save)
                 .loading(busy)
@@ -468,9 +481,9 @@ impl RsenvApp {
         if save {
             let name = dr.name.trim().to_string();
             if name.is_empty() {
-                dr.error = Some("请输入组名".into());
+                dr.error = Some(crate::t!("groups-error-name").into());
             } else if dr.variables.is_empty() {
-                dr.error = Some("请至少添加一个变量".into());
+                dr.error = Some(crate::t!("groups-error-vars").into());
             } else {
                 dr.error = None;
                 if let Some(id) = &dr.id {
@@ -490,7 +503,11 @@ impl RsenvApp {
                     });
                 }
                 self.save_store();
-                self.toast(ToastTone::Success, format!("变量组 \"{name}\" 已保存"), None);
+                self.toast(
+                    ToastTone::Success,
+                    crate::t!("groups-saved", name = name.as_str()),
+                    None,
+                );
                 ui.close_dialog("group-sheet");
             }
         }
@@ -502,7 +519,7 @@ impl RsenvApp {
             return;
         }
         if dr.variables.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
-            self.toast(ToastTone::Warning, "变量已存在", Some(n));
+            self.toast(ToastTone::Warning, crate::t!("groups-var-exists"), Some(n));
             return;
         }
         dr.variables.push(n);
@@ -519,9 +536,17 @@ impl RsenvApp {
             ui.close_dialog("scheme-sheet");
             return;
         };
-        let title = if dr.id.is_some() { "编辑方案" } else { "添加方案" };
+        let title = if dr.id.is_some() {
+            crate::t!("groups-scheme-title-edit")
+        } else {
+            crate::t!("groups-scheme-title-new")
+        };
         ui.dialog("scheme-sheet")
-            .title(format!("{title} - {}", group.name))
+            .title(crate::t!(
+                "groups-scheme-sheet-title",
+                action = title,
+                group = group.name.as_str()
+            ))
             .children(|ui| {
                 self.scheme_body(ui, &group, &mut dr);
             });
@@ -539,20 +564,20 @@ impl RsenvApp {
             ui.alert(&err).danger().icon(IconName::Error);
         }
         if group.scope == Scope::System && !self.is_admin {
-            ui.alert("当前为非管理员身份，应用系统变量方案时将弹出 UAC 授权窗口。")
+            ui.alert(crate::t!("groups-uac-alert"))
                 .warning()
                 .icon(IconName::Shield);
         }
         ui.column().w_fill().gap(12).children(|ui| {
-                ui.field("方案名称").required().children(|ui| {
-                    ui.text_input(&mut dr.name).placeholder("例如 开发环境");
+                ui.field(crate::t!("groups-field-scheme-name")).required().children(|ui| {
+                    ui.text_input(&mut dr.name).placeholder(crate::t!("groups-scheme-placeholder"));
                 });
                 for (var, value) in dr.values.iter_mut() {
                     let sugg = self.value_suggestions(group.scope, var);
                     ui.field(var.clone())
-                        .description("留空则不修改该变量")
+                        .description(crate::t!("groups-leave-blank"))
                         .children(|ui| {
-                            ui.text_input(value).mono().placeholder("不修改");
+                            ui.text_input(value).mono().placeholder(crate::t!("groups-unchanged-placeholder"));
                             if !sugg.is_empty() {
                                 let mut pick: Option<String> = None;
                                 ui.flow().w_fill().gap(6).mt(4).children(|ui| {
@@ -573,11 +598,11 @@ impl RsenvApp {
         let mut save = false;
         let mut cancel = false;
         ui.row().w_fill().gap(8).justify_end().children(|ui| {
-            if ui.button("取消").clicked() {
+            if ui.button(crate::t!("groups-cancel")).clicked() {
                 cancel = true;
             }
             if ui
-                .button("保存")
+                .button(crate::t!("common-save"))
                 .primary()
                 .icon(IconName::Save)
                 .loading(busy)
@@ -597,7 +622,7 @@ impl RsenvApp {
         if save {
             let name = dr.name.trim().to_string();
             if name.is_empty() {
-                dr.error = Some("请输入方案名称".into());
+                dr.error = Some(crate::t!("groups-error-scheme-name").into());
                 return;
             }
             dr.error = None;
@@ -641,7 +666,11 @@ impl RsenvApp {
                     },
                 );
             } else {
-                self.toast(ToastTone::Success, format!("方案 \"{name}\" 已保存"), None);
+                self.toast(
+                    ToastTone::Success,
+                    crate::t!("groups-scheme-saved", name = name.as_str()),
+                    None,
+                );
             }
         }
     }
@@ -663,23 +692,25 @@ impl RsenvApp {
                 .find(|a| a.value == cur)
                 .map(|a| a.note.clone())
                 .unwrap_or_default();
-            let note_s = if note.is_empty() {
-                String::new()
+            let value = trunc(&cur);
+            let label = if note.is_empty() {
+                crate::t!("groups-current-value", value = value.as_str())
             } else {
-                format!(" - {note}")
+                crate::t!("groups-current-value-note", note = note.as_str(), value = value.as_str())
             };
-            out.push((format!("[当前{note_s}] {}", trunc(&cur)), cur));
+            out.push((label, cur));
         }
         for a in alts {
             if out.iter().any(|(_, v)| *v == a.value) {
                 continue;
             }
-            let note = if a.note.is_empty() {
-                String::new()
+            let value = trunc(&a.value);
+            let label = if a.note.is_empty() {
+                value
             } else {
-                format!("[{}] ", a.note)
+                crate::t!("groups-alt-value", note = a.note.as_str(), value = value.as_str())
             };
-            out.push((format!("{note}{}", trunc(&a.value)), a.value.clone()));
+            out.push((label, a.value.clone()));
         }
         out
     }
@@ -699,17 +730,21 @@ impl RsenvApp {
                 .map(|g| g.name.clone())
                 .unwrap_or_default();
             let confirmed = ui
-                .alert_dialog("delete-group", "确认删除")
-                .description(format!("确定要删除变量组 \"{name}\" 吗？"))
-                .confirm("删除")
-                .cancel("取消")
+                .alert_dialog("delete-group", crate::t!("groups-delete-group-title"))
+                .description(crate::t!("groups-delete-group-desc", name = name.as_str()))
+                .confirm(crate::t!("groups-delete"))
+                .cancel(crate::t!("groups-cancel"))
                 .danger()
                 .confirmed();
             if confirmed {
                 self.pending_delete_group = None;
                 self.data.groups.retain(|g| g.id != gid);
                 self.save_store();
-                self.toast(ToastTone::Success, format!("变量组 \"{name}\" 已删除"), None);
+                self.toast(
+                    ToastTone::Success,
+                    crate::t!("groups-group-deleted", name = name.as_str()),
+                    None,
+                );
             } else if ui.dialog_dismissed("delete-group") {
                 self.pending_delete_group = None;
             } else if !ui.is_dialog_open("delete-group") && !self.pending_open("delete-group") {
@@ -719,10 +754,10 @@ impl RsenvApp {
 
         if let Some((gid, sid)) = self.pending_delete_scheme.clone() {
             let confirmed = ui
-                .alert_dialog("delete-scheme", "确认删除")
-                .description("确定要删除这个方案吗？此操作不可撤销。")
-                .confirm("删除")
-                .cancel("取消")
+                .alert_dialog("delete-scheme", crate::t!("groups-delete-scheme-title"))
+                .description(crate::t!("groups-delete-scheme-desc"))
+                .confirm(crate::t!("groups-delete"))
+                .cancel(crate::t!("groups-cancel"))
                 .danger()
                 .confirmed();
             if confirmed {
@@ -734,7 +769,7 @@ impl RsenvApp {
                     }
                 }
                 self.save_store();
-                self.toast(ToastTone::Success, "方案已删除", None);
+                self.toast(ToastTone::Success, crate::t!("groups-scheme-deleted"), None);
             } else if ui.dialog_dismissed("delete-scheme") {
                 self.pending_delete_scheme = None;
             } else if !ui.is_dialog_open("delete-scheme") && !self.pending_open("delete-scheme") {

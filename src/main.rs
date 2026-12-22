@@ -5,10 +5,11 @@
 mod app;
 #[allow(dead_code)]
 mod core;
+mod i18n;
 #[allow(dead_code)]
 mod platform;
 
-use cpui::{FontSpec, Locale, Options};
+use cpui::{FontSpec, Options};
 
 /// 从本地设置读取界面字体（取第一个非通用字体名）。
 fn font_from_settings(data: &core::store::AppData) -> Option<FontSpec> {
@@ -46,13 +47,18 @@ fn main() {
     }
     set_app_user_model_id();
     let data = core::store::Store::default_location().ok().map(|s| s.load());
+    let lang = data
+        .as_ref()
+        .map(|d| d.settings.language)
+        .unwrap_or_default();
     let mut opts = Options::new("rsenv")
         .size(1100, 720)
         .min_size(800, 500)
         .centered()
         .decorations(false)
-        .locale(Locale::zh_cn())
+        .locale(i18n::locale_for_cpui(lang))
         .keymap(app::keymap());
+    i18n::set_locale(lang);
     if let Some(data) = &data {
         if let Some(f) = font_from_settings(data) {
             opts = opts.font(f);
@@ -69,6 +75,6 @@ fn main() {
         }
     }
     if let Err(e) = cpui::run(opts, app::RsenvApp::new()) {
-        eprintln!("rsenv 启动失败: {e}");
+        eprintln!("{}: {e}", crate::t!("app-start-failed"));
     }
 }

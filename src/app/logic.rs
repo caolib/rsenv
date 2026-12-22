@@ -240,10 +240,10 @@ pub fn copy_name(base: &str, exists: impl Fn(&str) -> bool) -> String {
 pub fn relative_time(ms: i64, now: i64) -> String {
     let d = (now - ms).max(0) / 1000;
     match d {
-        0..60 => "刚刚".into(),
-        60..3600 => format!("{} 分钟前", d / 60),
-        3600..86400 => format!("{} 小时前", d / 3600),
-        86400..2_592_000 => format!("{} 天前", d / 86400),
+        0..60 => crate::t!("core-just-now").into(),
+        60..3600 => crate::t!("core-minutes-ago", n = d / 60),
+        3600..86400 => crate::t!("core-hours-ago", n = d / 3600),
+        86400..2_592_000 => crate::t!("core-days-ago", n = d / 86400),
         _ => full_time(ms),
     }
 }

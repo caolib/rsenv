@@ -171,7 +171,7 @@ impl Tasks {
             let result = match pre_backup {
                 Some(p) => backup::export_to_folder(&p.folder, &p.name, &p.config, p.max)
                     .map(|_| ())
-                    .map_err(|e| ApplyError::Failed(format!("导入前备份失败，已取消导入：{e:#}"))),
+                    .map_err(|e| ApplyError::Failed(crate::t!("core-prebackup-failed", error = format!("{e:#}")))),
                 None => Ok(()),
             }
             .and_then(|()| env::apply_both(&system, &user));

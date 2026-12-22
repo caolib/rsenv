@@ -23,10 +23,7 @@ impl Scope {
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Scope::System => "系统",
-            Scope::User => "用户",
-        }
+        crate::i18n::scope_label(self)
     }
 
     pub fn parse(s: &str) -> Scope {
@@ -108,6 +105,48 @@ impl LayoutMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Language {
+    #[default]
+    ZhCn,
+    En,
+}
+
+impl Language {
+    pub const COUNT: usize = 2;
+    pub const ALL: [Language; Self::COUNT] = [Language::ZhCn, Language::En];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn key(self) -> &'static str {
+        self.tag()
+    }
+
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Language::ZhCn => "zh-CN",
+            Language::En => "en-US",
+        }
+    }
+
+    pub const fn native_name(self) -> &'static str {
+        match self {
+            Language::ZhCn => "简体中文",
+            Language::En => "English",
+        }
+    }
+
+    pub fn parse(s: &str) -> Language {
+        if s.eq_ignore_ascii_case("en") || s.eq_ignore_ascii_case("en-US") {
+            Language::En
+        } else {
+            Language::ZhCn
+        }
+    }
+}
+
 pub const DEFAULT_PRIMARY_COLOR: &str = "#2563eb";
 pub const DEFAULT_BACKUP_MAX_FILES: u32 = 100;
 
@@ -135,6 +174,7 @@ pub struct Settings {
     pub sensitive_fields_enabled: bool,
     pub sensitive_keywords: Vec<String>,
     pub layout_mode: LayoutMode,
+    pub language: Language,
     pub default_export_folder: String,
     pub backup_max_files: u32,
 }
@@ -148,6 +188,7 @@ impl Default for Settings {
             sensitive_fields_enabled: true,
             sensitive_keywords: default_sensitive_keywords(),
             layout_mode: LayoutMode::Card,
+            language: Language::ZhCn,
             default_export_folder: String::new(),
             backup_max_files: DEFAULT_BACKUP_MAX_FILES,
         }
@@ -206,6 +247,9 @@ impl Settings {
         if let Some(l) = o.get("layoutMode").and_then(Value::as_str) {
             self.layout_mode = if l == "table" { LayoutMode::Table } else { LayoutMode::Card };
         }
+        if let Some(l) = o.get("language").and_then(Value::as_str) {
+            self.language = Language::parse(l);
+        }
         if let Some(d) = o.get("defaultExportFolder").and_then(Value::as_str) {
             self.default_export_folder = d.trim().to_string();
         }
@@ -223,6 +267,7 @@ impl Settings {
         let mut v = self.to_backup_value();
         if let Value::Object(o) = &mut v {
             o.insert("layoutMode".into(), Value::String(self.layout_mode.key().into()));
+            o.insert("language".into(), Value::String(self.language.key().into()));
         }
         v
     }
