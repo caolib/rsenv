@@ -424,11 +424,11 @@ impl RsenvApp {
             let end = (start + page_size).min(list.len());
             let slice = &list[start..end];
             let cols = [
-                TableColumn::new("时间").w(170),
-                TableColumn::new("类型").w(80),
-                TableColumn::new("变量").w(170),
-                TableColumn::new("大小").w(80),
-                TableColumn::new("操作").w(150),
+                TableColumn::new("时间").w(cpui::Sizing::Grow(1.6)),
+                TableColumn::new("类型").w(cpui::Sizing::Grow(0.8)),
+                TableColumn::new("变量").w(cpui::Sizing::Grow(2.4)),
+                TableColumn::new("大小").w(cpui::Sizing::Grow(0.8)),
+                TableColumn::new("操作").w(cpui::Sizing::Grow(1.4)),
             ];
             let mut acts: Vec<(usize, BackupAct)> = Vec::new();
             let now = crate::core::model::now_ms();

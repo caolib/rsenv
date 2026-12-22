@@ -10,7 +10,7 @@ pub mod ops;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use cpui::{App, AppControl, Appearance, Color, IconName, Theme, ToastPosition, Ui};
+use cpui::{App, AppControl, Appearance, Color, IconName, Theme, ToastPosition, Ui, Window};
 use serde_json::Value;
 
 use crate::core::backup::{self, BackupInfo};
@@ -327,6 +327,28 @@ impl RsenvApp {
     }
 
     // ------------------------------------------------------------ 任务结果
+
+    fn sample_window_state(&mut self, ui: &Ui<'_>) {
+        let maximized = ui.window_maximized();
+        let mut w = self.data.ui.window;
+        if maximized {
+            w.maximized = true;
+        } else {
+            w.maximized = false;
+            let (width, height) = ui.window_size();
+            if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
+                w.width = Some(width);
+                w.height = Some(height);
+            }
+            if let Some((x, y)) = ui.window_position() {
+                if x.is_finite() && y.is_finite() {
+                    w.x = Some(x);
+                    w.y = Some(y);
+                }
+            }
+        }
+        self.data.ui.window = w;
+    }
 
     fn process_tasks(&mut self) {
         for done in self.tasks.poll() {
@@ -881,6 +903,7 @@ impl App for RsenvApp {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.sample_window_state(ui);
         self.process_tasks();
         self.drain_effects(ui);
         self.apply_theme_if_needed(ui);
@@ -908,6 +931,11 @@ impl App for RsenvApp {
         self.groups_dialogs(ui);
         self.config_dialogs(ui);
         self.drain_toasts(ui);
+    }
+
+    fn close_requested(&mut self, _window: Window) -> bool {
+        self.save_store();
+        true
     }
 }
 

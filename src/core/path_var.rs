@@ -17,7 +17,10 @@ pub fn is_path_like(text: &str) -> bool {
     drive
         || s.starts_with(r"\\")
         || s.contains('\\')
-        || (s.contains('/') && !s.contains("://"))
+        || s.starts_with('/')
+        || s.starts_with("./")
+        || s.starts_with("../")
+        || s.starts_with("~/")
         || has_env_ref(s)
 }
 
@@ -170,8 +173,11 @@ mod tests {
         assert!(is_path_like("D:/tools"));
         assert!(is_path_like(r"\\server\share"));
         assert!(is_path_like("%JAVA_HOME%"));
-        assert!(is_path_like("bin/tool"));
+        assert!(is_path_like("/usr/bin"));
+        assert!(is_path_like("./bin"));
+        assert!(is_path_like(r"bin\tool"));
         assert!(!is_path_like("https://example.com"));
+        assert!(!is_path_like("group/small"));
         assert!(!is_path_like("hello"));
         assert!(!is_path_like("100%"));
     }

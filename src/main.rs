@@ -11,9 +11,7 @@ mod platform;
 use cpui::{FontSpec, Locale, Options};
 
 /// 从本地设置读取界面字体（取第一个非通用字体名）。
-fn font_from_settings() -> Option<FontSpec> {
-    let store = core::store::Store::default_location().ok()?;
-    let data = store.load();
+fn font_from_settings(data: &core::store::AppData) -> Option<FontSpec> {
     let generic = [
         "serif",
         "sans-serif",
@@ -47,6 +45,7 @@ fn main() {
         std::process::exit(core::elevation::helper_main(&args[2..]));
     }
     set_app_user_model_id();
+    let data = core::store::Store::default_location().ok().map(|s| s.load());
     let mut opts = Options::new("rsenv")
         .size(1100, 720)
         .min_size(800, 500)
@@ -54,8 +53,20 @@ fn main() {
         .decorations(false)
         .locale(Locale::zh_cn())
         .keymap(app::keymap());
-    if let Some(f) = font_from_settings() {
-        opts = opts.font(f);
+    if let Some(data) = &data {
+        if let Some(f) = font_from_settings(data) {
+            opts = opts.font(f);
+        }
+        let w = data.ui.window;
+        if let (Some(width), Some(height)) = (w.width, w.height) {
+            opts = opts.size(width.max(800.0), height.max(500.0));
+        }
+        if let (Some(x), Some(y)) = (w.x, w.y) {
+            opts = opts.position(x, y);
+        }
+        if w.maximized {
+            opts = opts.maximized(true);
+        }
     }
     if let Err(e) = cpui::run(opts, app::RsenvApp::new()) {
         eprintln!("rsenv 启动失败: {e}");

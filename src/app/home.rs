@@ -63,6 +63,7 @@ enum CardAct {
     ToggleShow,
     CopyValue,
     CopyName,
+    CopyKv,
     Open,
     Edit,
     Delete,
@@ -836,74 +837,6 @@ impl RsenvApp {
                     if v.disabled {
                         ui.badge("已禁用").warning();
                     }
-                    if sensitive {
-                        let tip = if shown { "隐藏完整值" } else { "显示完整值" };
-                        if ui
-                            .button("")
-                            .icon(if shown { IconName::EyeOff } else { IconName::Eye })
-                            .icon_only()
-                            .ghost()
-                            .small()
-                            .tooltip(tip)
-                            .clicked()
-                        {
-                            acts.push(CardAct::ToggleShow);
-                        }
-                    }
-                    if ui
-                        .button("")
-                        .icon(IconName::Copy)
-                        .icon_only()
-                        .ghost()
-                        .small()
-                        .tooltip("复制值")
-                        .clicked()
-                    {
-                        acts.push(CardAct::CopyValue);
-                    }
-                    if ui
-                        .button("")
-                        .icon(IconName::Edit)
-                        .icon_only()
-                        .ghost()
-                        .small()
-                        .tooltip("编辑")
-                        .clicked()
-                    {
-                        acts.push(CardAct::Edit);
-                    }
-                    let more = ui
-                        .button("")
-                        .icon(IconName::More)
-                        .icon_only()
-                        .ghost()
-                        .small()
-                        .tooltip("更多")
-                        .response();
-                    ui.dropdown_menu(&more).children(|ui| {
-                        if ui.menu_item("复制值").icon(IconName::Copy).clicked() {
-                            acts.push(CardAct::CopyValue);
-                        }
-                        if ui.menu_item("复制名称").clicked() {
-                            acts.push(CardAct::CopyName);
-                        }
-                        if is_url(&v.value) {
-                            if ui.menu_item("在浏览器中打开").icon(IconName::Globe).clicked() {
-                                acts.push(CardAct::Open);
-                            }
-                        } else if is_path_like(&v.value) {
-                            if ui.menu_item("打开").icon(IconName::FolderOpen).clicked() {
-                                acts.push(CardAct::Open);
-                            }
-                        }
-                        ui.menu_separator();
-                        if ui.menu_item("编辑").icon(IconName::Edit).clicked() {
-                            acts.push(CardAct::Edit);
-                        }
-                        if ui.menu_item("删除").icon(IconName::Trash).danger().clicked() {
-                            acts.push(CardAct::Delete);
-                        }
-                    });
                 });
                 ui.text(&display)
                     .mono()
@@ -913,16 +846,28 @@ impl RsenvApp {
                     .when(masked, |e| e.muted());
             });
         ui.context_menu(&resp).children(|ui| {
-            if ui.menu_item("复制值").icon(IconName::Copy).clicked() {
+            if ui.menu_item("复制 key").icon(IconName::Copy).clicked() {
+                acts.push(CardAct::CopyName);
+            }
+            if ui.menu_item("复制 value").icon(IconName::Copy).clicked() {
                 acts.push(CardAct::CopyValue);
             }
-            if ui.menu_item("复制名称").clicked() {
-                acts.push(CardAct::CopyName);
+            if ui.menu_item("复制 k=v").icon(IconName::Copy).clicked() {
+                acts.push(CardAct::CopyKv);
+            }
+            if is_url(&v.value) {
+                if ui.menu_item("在浏览器中打开").icon(IconName::Globe).clicked() {
+                    acts.push(CardAct::Open);
+                }
+            } else if is_path_like(&v.value) {
+                if ui.menu_item("打开").icon(IconName::FolderOpen).clicked() {
+                    acts.push(CardAct::Open);
+                }
             }
             if sensitive {
                 if ui
                     .menu_item(if shown { "隐藏完整值" } else { "显示完整值" })
-                    .icon(IconName::Eye)
+                    .icon(if shown { IconName::EyeOff } else { IconName::Eye })
                     .clicked()
                 {
                     acts.push(CardAct::ToggleShow);
@@ -950,6 +895,11 @@ impl RsenvApp {
             CardAct::CopyName => {
                 ui.copy_text(&v.name);
                 self.toast(ToastTone::Success, "已复制变量名", Some(v.name.clone()));
+            }
+            CardAct::CopyKv => {
+                let text = format!("{}={}", v.name, v.value);
+                ui.copy_text(text);
+                self.toast(ToastTone::Success, "已复制 K=V", Some(v.name.clone()));
             }
             CardAct::ToggleShow => {
                 let key = (v.scope, v.name.clone());

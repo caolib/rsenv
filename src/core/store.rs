@@ -11,12 +11,28 @@ use super::model::{
     groups_from_value, groups_to_value,
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowState {
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub maximized: bool,
+}
+
+fn finite_f32(v: Option<&Value>) -> Option<f32> {
+    v.and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
+        .map(|n| n as f32)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UiState {
     /// 主页展开的面板 key
     pub panels: Vec<String>,
     pub first_use_done: bool,
     pub page_sizes: BTreeMap<String, u32>,
+    pub window: WindowState,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,6 +71,16 @@ impl AppData {
                             .collect()
                     })
                     .unwrap_or_default(),
+                window: ui
+                    .and_then(|u| u.get("window"))
+                    .map(|w| WindowState {
+                        x: finite_f32(w.get("x")),
+                        y: finite_f32(w.get("y")),
+                        width: finite_f32(w.get("width")).filter(|n| *n > 0.0),
+                        height: finite_f32(w.get("height")).filter(|n| *n > 0.0),
+                        maximized: w.get("maximized").and_then(Value::as_bool).unwrap_or(false),
+                    })
+                    .unwrap_or_default(),
             },
         }
     }
@@ -70,6 +96,13 @@ impl AppData {
                 "panels": self.ui.panels,
                 "firstUseDone": self.ui.first_use_done,
                 "pageSizes": self.ui.page_sizes,
+                "window": {
+                    "x": self.ui.window.x,
+                    "y": self.ui.window.y,
+                    "width": self.ui.window.width,
+                    "height": self.ui.window.height,
+                    "maximized": self.ui.window.maximized,
+                },
             }
         })
     }
@@ -160,6 +193,13 @@ mod tests {
         });
         d.ui.page_sizes.insert("t".into(), 50);
         d.ui.first_use_done = true;
+        d.ui.window = WindowState {
+            x: Some(120.0),
+            y: Some(80.0),
+            width: Some(1280.0),
+            height: Some(800.0),
+            maximized: true,
+        };
         store.save(&d).unwrap();
         assert_eq!(store.load(), d);
         let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
