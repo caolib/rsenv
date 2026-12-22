@@ -9,7 +9,12 @@ mod i18n;
 #[allow(dead_code)]
 mod platform;
 
-use cpui::{FontSpec, Options};
+use cpui::{Bitmap, FontSpec, Options};
+
+/// 应用窗口/任务栏图标（来自 assets/logo.png）。
+fn app_icon() -> Bitmap {
+    Bitmap::from_png(include_bytes!("../assets/logo.png")).expect("解析应用图标失败")
+}
 
 /// 从本地设置读取界面字体（取第一个非通用字体名）。
 fn font_from_settings(data: &core::store::AppData) -> Option<FontSpec> {
@@ -55,6 +60,7 @@ fn main() {
         .size(1100, 720)
         .min_size(800, 500)
         .centered()
+        .icon(app_icon())
         .decorations(false)
         .locale(i18n::locale_for_cpui(lang))
         .keymap(app::keymap());
