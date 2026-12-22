@@ -1,0 +1,178 @@
+//! 本地持久化：`%APPDATA%\rsenv\data.json`（原子写入）。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+
+use super::model::{
+    Alternatives, DisabledVars, Group, Settings, alternatives_from_value, disabled_from_value,
+    groups_from_value, groups_to_value,
+};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UiState {
+    /// 主页展开的面板 key
+    pub panels: Vec<String>,
+    pub first_use_done: bool,
+    pub page_sizes: BTreeMap<String, u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AppData {
+    pub settings: Settings,
+    pub groups: Vec<Group>,
+    pub alternatives: Alternatives,
+    pub disabled: DisabledVars,
+    pub ui: UiState,
+}
+
+impl AppData {
+    pub fn from_value(v: &Value) -> AppData {
+        let ui = v.get("ui");
+        AppData {
+            settings: v.get("settings").map(Settings::from_value).unwrap_or_default(),
+            groups: v.get("groups").map(groups_from_value).unwrap_or_default(),
+            alternatives: v.get("alternatives").map(alternatives_from_value).unwrap_or_default(),
+            disabled: v.get("disabled").map(disabled_from_value).unwrap_or_default(),
+            ui: UiState {
+                panels: ui
+                    .and_then(|u| u.get("panels"))
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                    .unwrap_or_else(default_panels),
+                first_use_done: ui
+                    .and_then(|u| u.get("firstUseDone"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                page_sizes: ui
+                    .and_then(|u| u.get("pageSizes"))
+                    .and_then(Value::as_object)
+                    .map(|o| {
+                        o.iter()
+                            .filter_map(|(k, v)| Some((k.clone(), v.as_u64()? as u32)))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            },
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        json!({
+            "version": 1,
+            "settings": self.settings.to_value(),
+            "groups": groups_to_value(&self.groups),
+            "alternatives": self.alternatives.to_value(),
+            "disabled": self.disabled.to_value(),
+            "ui": {
+                "panels": self.ui.panels,
+                "firstUseDone": self.ui.first_use_done,
+                "pageSizes": self.ui.page_sizes,
+            }
+        })
+    }
+}
+
+pub fn default_panels() -> Vec<String> {
+    vec!["system-path".into(), "user-path".into(), "system".into(), "user".into()]
+}
+
+pub struct Store {
+    path: PathBuf,
+}
+
+impl Store {
+    pub fn default_location() -> Result<Store> {
+        let base = dirs::config_dir().context("无法定位 %APPDATA% 目录")?;
+        Ok(Store::at(base.join("rsenv").join("data.json")))
+    }
+
+    pub fn at(path: PathBuf) -> Store {
+        Store { path }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 读取数据；文件不存在返回默认值；损坏时把原文件改名为 `.bad-<时间戳>` 后返回默认值。
+    pub fn load(&self) -> AppData {
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            let mut d = AppData::default();
+            d.ui.panels = default_panels();
+            return d;
+        };
+        match serde_json::from_str::<Value>(&text) {
+            Ok(v) => AppData::from_value(&v),
+            Err(_) => {
+                let bad = self.path.with_extension(format!("bad-{}", super::model::now_ms()));
+                let _ = std::fs::rename(&self.path, bad);
+                let mut d = AppData::default();
+                d.ui.panels = default_panels();
+                d
+            }
+        }
+    }
+
+    pub fn save(&self, data: &AppData) -> Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("创建目录失败: {}", dir.display()))?;
+        }
+        let text = serde_json::to_string_pretty(&data.to_value())?;
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, text).with_context(|| format!("写入失败: {}", tmp.display()))?;
+        std::fs::rename(&tmp, &self.path).with_context(|| format!("保存失败: {}", self.path.display()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::{AltValue, DisabledVar, LayoutMode, Scheme, Scope};
+
+    fn tmp_store(tag: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!("rsenv-store-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Store::at(dir.join("data.json"))
+    }
+
+    #[test]
+    fn round_trip() {
+        let store = tmp_store("rt");
+        let mut d = store.load();
+        assert_eq!(d.ui.panels, default_panels());
+        d.settings.layout_mode = LayoutMode::Table;
+        d.alternatives.user.insert(
+            "A".into(),
+            vec![AltValue { value: "1".into(), note: "n".into(), added_at: Some(5) }],
+        );
+        d.disabled.system.insert("B".into(), DisabledVar { value: "2".into(), disabled_at: 7 });
+        d.groups.push(Group {
+            id: "g".into(),
+            name: "G".into(),
+            scope: Scope::User,
+            variables: vec!["A".into()],
+            schemes: vec![Scheme { id: "s".into(), name: "S".into(), values: [("A".into(), "x".into())].into() }],
+            active_scheme_id: None,
+        });
+        d.ui.page_sizes.insert("t".into(), 50);
+        d.ui.first_use_done = true;
+        store.save(&d).unwrap();
+        assert_eq!(store.load(), d);
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+    }
+
+    #[test]
+    fn corrupt_file_is_kept_aside() {
+        let store = tmp_store("bad");
+        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+        std::fs::write(store.path(), "{oops").unwrap();
+        let d = store.load();
+        assert_eq!(d.settings, Settings::default());
+        assert!(!store.path().exists());
+        let _ = std::fs::remove_dir_all(store.path().parent().unwrap());
+    }
+}

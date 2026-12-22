@@ -1,0 +1,826 @@
+//! 应用状态与顶层布局。
+
+pub mod config;
+pub mod diff_view;
+pub mod groups;
+pub mod home;
+pub mod logic;
+pub mod ops;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use cpui::{App, AppControl, Appearance, Color, IconName, Theme, ToastPosition, Ui};
+use serde_json::Value;
+
+use crate::core::backup::{self, BackupInfo};
+use crate::core::elevation::{self, ApplyError};
+use crate::core::env::Snapshot;
+use crate::core::model::{Scope, ThemeMode};
+use crate::core::store::{AppData, Store};
+use crate::platform;
+
+use config::{BackupDiffState, PendingImport};
+use groups::{GroupDraft, SchemeDraft};
+use home::{GlobalCheckState, PathCheckState, PathDiffState, VarEditor};
+use logic::PathCache;
+use ops::{BackupKind, Change, Effect, TaskDone, Tasks};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Groups,
+    Config,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gate {
+    Pending,
+    Running,
+    Failed(String),
+    Done,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ToastTone {
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
+#[derive(Clone, Debug)]
+pub struct ToastMsg {
+    pub tone: ToastTone,
+    pub title: String,
+    pub desc: Option<String>,
+}
+
+pub struct RsenvApp {
+    pub store: Store,
+    pub data: AppData,
+    pub snap: Snapshot,
+    pub snap_err: Option<String>,
+    pub tasks: Tasks,
+    pub page: Page,
+    pub is_admin: bool,
+    /// 首次备份门禁：完成前应用只读
+    pub gate: Gate,
+    pub gate_folder: PathBuf,
+    pub toasts: Vec<ToastMsg>,
+    pub pending_effects: Vec<Effect>,
+    pub applied_theme: Option<(ThemeMode, String)>,
+
+    // ---------------- 主页
+    pub query: String,
+    pub path_cache: PathCache,
+    pub path_edits: HashMap<(Scope, String), Vec<String>>,
+    pub path_open: HashMap<(Scope, String), bool>,
+    pub show_full: HashSet<(Scope, String)>,
+    pub var_editor: Option<VarEditor>,
+    pub pending_delete: Option<(Scope, String)>,
+    pub pending_overwrite: bool,
+    pub path_check: Option<PathCheckState>,
+    pub path_diff: Option<PathDiffState>,
+    pub global_check: Option<GlobalCheckState>,
+
+    // ---------------- 变量组
+    pub group_query: String,
+    pub group_draft: Option<GroupDraft>,
+    pub scheme_draft: Option<SchemeDraft>,
+    pub pending_delete_group: Option<String>,
+    pub pending_delete_scheme: Option<(String, String)>,
+
+    // ---------------- 配置
+    pub hex_input: String,
+    pub font_input: String,
+    pub new_keyword: String,
+    pub backup_time_full: bool,
+    pub backup_page: usize,
+    pub backups: Option<(PathBuf, Vec<BackupInfo>)>,
+    pub backups_stale: bool,
+    pub backups_error: Option<String>,
+    pub pending_import: Option<PendingImport>,
+    pub backup_diff: Option<BackupDiffState>,
+    pub pending_cleanup: bool,
+}
+
+impl RsenvApp {
+    pub fn new() -> RsenvApp {
+        let store = Store::default_location()
+            .unwrap_or_else(|_| Store::at(std::env::temp_dir().join("rsenv").join("data.json")));
+        let data = store.load();
+        let (snap, snap_err) = match Snapshot::load() {
+            Ok(s) => (s, None),
+            Err(e) => (Snapshot::default(), Some(format!("读取环境变量失败: {e:#}"))),
+        };
+        let gate = if data.ui.first_use_done { Gate::Done } else { Gate::Pending };
+        let hex_input = data.settings.primary_color.clone();
+        let font_input = data.settings.font_family.clone();
+        let gate_folder = backup::default_folder();
+        RsenvApp {
+            store,
+            data,
+            snap,
+            snap_err,
+            tasks: Tasks::default(),
+            page: Page::Home,
+            is_admin: elevation::is_elevated(),
+            gate,
+            gate_folder,
+            toasts: Vec::new(),
+            pending_effects: Vec::new(),
+            applied_theme: None,
+            query: String::new(),
+            path_cache: PathCache::default(),
+            path_edits: HashMap::new(),
+            path_open: HashMap::new(),
+            show_full: HashSet::new(),
+            var_editor: None,
+            pending_delete: None,
+            pending_overwrite: false,
+            path_check: None,
+            path_diff: None,
+            global_check: None,
+            group_query: String::new(),
+            group_draft: None,
+            scheme_draft: None,
+            pending_delete_group: None,
+            pending_delete_scheme: None,
+            hex_input,
+            font_input,
+            new_keyword: String::new(),
+            backup_time_full: false,
+            backup_page: 0,
+            backups: None,
+            backups_stale: true,
+            backups_error: None,
+            pending_import: None,
+            backup_diff: None,
+            pending_cleanup: false,
+        }
+    }
+
+    // ------------------------------------------------------------ 通用
+
+    pub fn toast(&mut self, tone: ToastTone, title: impl Into<String>, desc: Option<String>) {
+        self.toasts.push(ToastMsg {
+            tone,
+            title: title.into(),
+            desc,
+        });
+    }
+
+    pub fn save_store(&mut self) {
+        if let Err(e) = self.store.save(&self.data) {
+            self.toast(ToastTone::Danger, "保存本地配置失败", Some(format!("{e:#}")));
+        }
+    }
+
+    pub fn reload_snapshot(&mut self) {
+        match Snapshot::load() {
+            Ok(s) => {
+                self.snap = s;
+                self.snap_err = None;
+            }
+            Err(e) => self.snap_err = Some(format!("读取环境变量失败: {e:#}")),
+        }
+    }
+
+    pub fn refresh(&mut self) {
+        self.reload_snapshot();
+        self.path_cache.clear();
+        self.prune_path_edits();
+        self.is_admin = elevation::is_elevated();
+        self.toast(ToastTone::Info, "已刷新", None);
+    }
+
+    /// 丢弃与最新数据一致的 Path 编辑；保留尚未保存的编辑。
+    fn prune_path_edits(&mut self) {
+        let keys: Vec<_> = self.path_edits.keys().cloned().collect();
+        for k in keys {
+            let value = logic::merged_vars(&self.snap, &self.data, k.0)
+                .into_iter()
+                .find(|v| v.name.eq_ignore_ascii_case(&k.1))
+                .map(|v| v.value);
+            let keep = match (&value, self.path_edits.get(&k)) {
+                (Some(val), Some(items)) => logic::path_dirty(items, val),
+                _ => false,
+            };
+            if !keep {
+                self.path_edits.remove(&k);
+            }
+        }
+    }
+
+    /// 提交一次注册表/本地数据变更。门禁未完成或已有变更在执行时拒绝。
+    pub fn submit(&mut self, change: Change) -> bool {
+        if self.gate != Gate::Done {
+            self.toast(ToastTone::Warning, "首次备份完成前不能修改环境变量", None);
+            return false;
+        }
+        if !self.tasks.apply(change) {
+            self.toast(ToastTone::Warning, "正在执行其他操作，请稍候", None);
+            return false;
+        }
+        true
+    }
+
+    /// 本帧是否已排队打开指定对话框。
+    pub fn pending_open(&self, key: &str) -> bool {
+        self.pending_effects
+            .iter()
+            .any(|e| matches!(e, Effect::OpenDialog(k) if *k == key))
+    }
+
+    /// 本帧是否已排队关闭指定对话框。
+    pub fn pending_close(&self, key: &str) -> bool {
+        self.pending_effects
+            .iter()
+            .any(|e| matches!(e, Effect::CloseDialog(k) if *k == key))
+    }
+
+    /// 默认导出文件夹（未设置时回退到 文档\rsenv-backups）。
+    pub fn export_folder(&self) -> PathBuf {
+        let s = self.data.settings.default_export_folder.trim();
+        if s.is_empty() {
+            backup::default_folder()
+        } else {
+            PathBuf::from(s)
+        }
+    }
+
+    /// 当前完整配置（用于比较/备份）。
+    pub fn current_config(&self) -> Value {
+        backup::build_config(&self.data, &self.snap)
+    }
+
+    fn auto_backup(&mut self) {
+        let folder = self.data.settings.default_export_folder.trim().to_string();
+        if folder.is_empty() {
+            self.toast(ToastTone::Warning, "未设置默认导出文件夹，已跳过自动备份", None);
+            return;
+        }
+        let config = backup::with_export_time(backup::build_config(&self.data, &self.snap));
+        let max = self.data.settings.backup_max_files;
+        self.tasks.backup(
+            BackupKind::Auto,
+            PathBuf::from(folder),
+            backup::file_name(backup::PREFIX_CHANGE),
+            config,
+            max,
+        );
+    }
+
+    fn start_initial_backup(&mut self, folder: PathBuf) {
+        if self.gate == Gate::Running {
+            return;
+        }
+        self.gate = Gate::Running;
+        self.gate_folder = folder.clone();
+        let config = backup::with_export_time(backup::build_config(&self.data, &self.snap));
+        self.tasks.backup(
+            BackupKind::Initial,
+            folder,
+            backup::file_name(backup::PREFIX_INITIAL),
+            config,
+            u32::MAX,
+        );
+    }
+
+    pub fn begin_import(&mut self, path: PathBuf) {
+        match backup::read_backup(&path) {
+            Ok(value) => {
+                self.pending_import = Some(PendingImport {
+                    path,
+                    value,
+                    mode: backup::ImportMode::Overwrite,
+                });
+                self.pending_effects.push(Effect::OpenDialog("import"));
+            }
+            Err(e) => self.toast(ToastTone::Danger, "无法读取备份文件", Some(format!("{e:#}"))),
+        }
+    }
+
+    // ------------------------------------------------------------ 任务结果
+
+    fn process_tasks(&mut self) {
+        for done in self.tasks.poll() {
+            match done {
+                TaskDone::Applied {
+                    result,
+                    on_success,
+                    success_msg,
+                    backup,
+                    effects,
+                } => {
+                    self.reload_snapshot();
+                    self.path_cache.clear();
+                    match result {
+                        Ok(()) => {
+                            if let Some(f) = on_success {
+                                f(&mut self.data);
+                            }
+                            self.save_store();
+                            self.prune_path_edits();
+                            self.pending_effects.extend(effects);
+                            if !success_msg.is_empty() {
+                                self.toast(ToastTone::Success, success_msg, None);
+                            }
+                            self.backups_stale = true;
+                            if backup {
+                                self.auto_backup();
+                            }
+                        }
+                        Err(ApplyError::Cancelled) => {
+                            let _ = on_success;
+                            self.prune_path_edits();
+                            self.toast(
+                                ToastTone::Warning,
+                                "操作已取消",
+                                Some("用户拒绝了 UAC 授权，环境变量未修改".into()),
+                            );
+                        }
+                        Err(ApplyError::Failed(msg)) => {
+                            let _ = on_success;
+                            self.prune_path_edits();
+                            self.toast(ToastTone::Danger, "操作失败", Some(msg));
+                        }
+                    }
+                }
+                TaskDone::Backup { kind, result } => match kind {
+                    BackupKind::Initial => match result {
+                        Ok(r) => {
+                            self.gate = Gate::Done;
+                            self.data.ui.first_use_done = true;
+                            if self.data.settings.default_export_folder.trim().is_empty() {
+                                if let Some(parent) = r.path.parent() {
+                                    self.data.settings.default_export_folder =
+                                        parent.to_string_lossy().into_owned();
+                                }
+                            }
+                            self.save_store();
+                            self.backups_stale = true;
+                            self.pending_effects.push(Effect::CloseDialog("gate"));
+                            self.toast(
+                                ToastTone::Success,
+                                "首次备份已完成",
+                                Some(format!("已备份当前环境变量到 {}", r.path.display())),
+                            );
+                        }
+                        Err(e) => {
+                            self.gate = Gate::Failed(e);
+                            self.pending_effects.push(Effect::OpenDialog("gate"));
+                        }
+                    },
+                    BackupKind::Manual => match result {
+                        Ok(r) => {
+                            if let Err(e) = platform::reveal_in_explorer(&r.path) {
+                                self.toast(ToastTone::Danger, "无法定位备份文件", Some(format!("{e:#}")));
+                            }
+                            self.backups_stale = true;
+                            self.pending_effects.push(Effect::RefreshBackups);
+                            self.toast(
+                                ToastTone::Success,
+                                "备份已导出",
+                                Some(r.path.display().to_string()),
+                            );
+                        }
+                        Err(e) => self.toast(ToastTone::Danger, "导出备份失败", Some(e)),
+                    },
+                    BackupKind::Auto => {
+                        if let Err(e) = result {
+                            self.toast(ToastTone::Danger, "自动备份失败", Some(e));
+                        }
+                    }
+                },
+                TaskDone::Backups { folder, result } => match result {
+                    Ok(list) => {
+                        self.backups = Some((folder, list));
+                        self.backups_error = None;
+                        self.backups_stale = false;
+                    }
+                    Err(e) => {
+                        self.backups = Some((folder, Vec::new()));
+                        self.backups_error = Some(e);
+                        self.backups_stale = false;
+                    }
+                },
+                TaskDone::Cleanup { result } => match result {
+                    Ok(c) => {
+                        self.backups_stale = true;
+                        if c.removed.is_empty() {
+                            self.toast(ToastTone::Info, "没有发现重复的备份文件", None);
+                        } else {
+                            let mut desc = format!("共 {} 组重复", c.duplicate_groups);
+                            if c.current_match_removed > 0 {
+                                desc.push_str(&format!(
+                                    "，其中 {} 个与当前配置相同",
+                                    c.current_match_removed
+                                ));
+                            }
+                            self.toast(
+                                ToastTone::Success,
+                                format!("已清理 {} 个重复备份文件", c.removed.len()),
+                                Some(desc),
+                            );
+                        }
+                    }
+                    Err(e) => self.toast(ToastTone::Danger, "清理失败", Some(e)),
+                },
+            }
+        }
+    }
+
+    fn drain_effects(&mut self, ui: &mut Ui<'_>) {
+        for e in std::mem::take(&mut self.pending_effects) {
+            match e {
+                Effect::OpenDialog(k) => ui.open_dialog(k),
+                Effect::CloseDialog(k) => ui.close_dialog(k),
+                Effect::ClearPathEdit(s, n) => {
+                    self.path_edits.remove(&(s, n));
+                }
+                Effect::ApplyTheme => {
+                    self.applied_theme = None;
+                    self.hex_input = self.data.settings.primary_color.clone();
+                    self.font_input = self.data.settings.font_family.clone();
+                }
+                Effect::RefreshBackups => self.backups_stale = true,
+            }
+        }
+    }
+
+    fn apply_theme_if_needed(&mut self, ui: &mut Ui<'_>) {
+        let key = (
+            self.data.settings.theme,
+            self.data.settings.primary_color.clone(),
+        );
+        if self.applied_theme.as_ref() == Some(&key) {
+            return;
+        }
+        self.applied_theme = Some(key.clone());
+        let rgb = crate::core::model::parse_color_u32(&key.1).unwrap_or(0x2563eb);
+        let accent = Color::hex(rgb);
+        ui.set_themes(
+            Theme::light().with_accent(accent),
+            Theme::dark().with_accent(accent),
+        );
+        ui.set_appearance(match key.0 {
+            ThemeMode::Light => Appearance::Light,
+            ThemeMode::Dark => Appearance::Dark,
+            ThemeMode::System => Appearance::System,
+        });
+    }
+
+    fn drain_toasts(&mut self, ui: &mut Ui<'_>) {
+        for m in std::mem::take(&mut self.toasts) {
+            let el = ui.toast(&m.title);
+            let el = match &m.desc {
+                Some(d) => el.description(d),
+                None => el,
+            };
+            match m.tone {
+                ToastTone::Info => {
+                    drop(el);
+                }
+                ToastTone::Success => {
+                    drop(el.success());
+                }
+                ToastTone::Warning => {
+                    drop(el.warning());
+                }
+                ToastTone::Danger => {
+                    drop(el.danger());
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 文件对话框 / 拖放
+
+    fn handle_file_dialogs(&mut self, ui: &mut Ui<'_>) {
+        if let Some(p) = ui.file_dialog_result("gate-folder").and_then(|s| s.first().cloned()) {
+            if !p.is_dir() {
+                self.toast(ToastTone::Danger, "所选路径不是文件夹", Some(p.display().to_string()));
+            } else {
+                self.pending_effects.push(Effect::CloseDialog("gate"));
+                self.start_initial_backup(p);
+            }
+        }
+        if let Some(p) = ui.file_dialog_result("export-folder").and_then(|s| s.first().cloned()) {
+            if !p.is_dir() {
+                self.toast(ToastTone::Danger, "所选路径不是文件夹", Some(p.display().to_string()));
+            } else {
+                self.data.settings.default_export_folder = p.to_string_lossy().into_owned();
+                self.save_store();
+                self.backups_stale = true;
+                self.backup_page = 0;
+                self.toast(ToastTone::Success, "已更新默认导出位置", Some(p.display().to_string()));
+            }
+        }
+        if let Some(p) = ui.file_dialog_result("import-file").and_then(|s| s.first().cloned()) {
+            self.begin_import(p);
+        }
+    }
+
+    fn handle_dropped(&mut self, ui: &mut Ui<'_>) {
+        if let Some(p) = ui.dropped_files().first().cloned() {
+            if self.page == Page::Config {
+                self.begin_import(p);
+            } else {
+                self.toast(ToastTone::Info, "请到「配置」页面导入备份文件", Some(p.display().to_string()));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 布局
+
+    fn top_bar(&mut self, ui: &mut Ui<'_>, t: Theme) {
+        ui.row()
+            .w_fill()
+            .px(14)
+            .py(10)
+            .gap(10)
+            .items_center()
+            .bg(t.surface)
+            .border(1, t.border)
+            .children(|ui| {
+                ui.spacer();
+                let mut page = self.page;
+                let changed = ui.segmented(&mut page).children(|g| {
+                    g.item(Page::Home, "环境变量").icon(IconName::KeyValue);
+                    g.item(Page::Groups, "变量组").icon(IconName::Layers);
+                    g.item(Page::Config, "配置").icon(IconName::Settings);
+                });
+                if changed {
+                    self.page = page;
+                }
+                ui.spacer();
+                if self.is_admin {
+                    ui.badge("管理员").success().icon(IconName::ShieldCheck);
+                } else {
+                    let r = ui.badge("非管理员").warning().icon(IconName::Shield).response();
+                    ui.tooltip(&r, "当前为非管理员身份，修改系统变量时将弹出 UAC 授权窗口");
+                }
+                ui.text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                    .text_sm()
+                    .muted();
+            });
+    }
+
+    fn gate_banner(&mut self, ui: &mut Ui<'_>) {
+        match self.gate.clone() {
+            Gate::Done => {}
+            Gate::Pending | Gate::Running => {
+                let t = ui.theme();
+                ui.row()
+                    .w_fill()
+                    .p(10)
+                    .gap(8)
+                    .items_center()
+                    .bg(t.accent.alpha(0.12))
+                    .border(1, t.border)
+                    .children(|ui| {
+                        ui.spinner().size(16);
+                        ui.text("正在备份当前环境变量（首次使用必须备份），完成前应用为只读状态…");
+                    });
+            }
+            Gate::Failed(err) => {
+                let mut retry = false;
+                let mut choose = false;
+                let t = ui.theme();
+                ui.column()
+                    .w_fill()
+                    .p(10)
+                    .gap(6)
+                    .bg(t.danger.alpha(0.12))
+                    .border(1, t.border)
+                    .children(|ui| {
+                        ui.alert("首次备份未完成，应用处于只读状态，无法修改环境变量。")
+                            .title("首次备份失败")
+                            .danger()
+                            .icon(IconName::Shield);
+                        ui.text(err.clone()).text_sm().muted();
+                        ui.row().gap(8).children(|ui| {
+                            if ui.button("重试").primary().icon(IconName::Refresh).clicked() {
+                                retry = true;
+                            }
+                            if ui.button("选择其他文件夹").icon(IconName::FolderOpen).clicked() {
+                                choose = true;
+                            }
+                        });
+                    });
+                if retry {
+                    let folder = backup::default_folder();
+                    self.start_initial_backup(folder);
+                }
+                if choose {
+                    ui.show_file_dialog(
+                        "gate-folder",
+                        cpui::FileDialog::open_folder().title("选择首次备份的保存文件夹"),
+                    );
+                }
+            }
+        }
+    }
+
+    fn gate_dialog(&mut self, ui: &mut Ui<'_>) {
+        let failed = matches!(self.gate, Gate::Failed(_));
+        if !failed && !ui.is_dialog_open("gate") {
+            return;
+        }
+        let err = match &self.gate {
+            Gate::Failed(e) => e.clone(),
+            _ => String::new(),
+        };
+        let mut retry = false;
+        let mut choose = false;
+        ui.dialog("gate").title("首次备份失败").children(|ui| {
+            ui.text("环境变量操作有风险，首次使用必须先完成一次备份。").font_semibold();
+            ui.text("备份完成前应用为只读状态，不能修改任何环境变量。").muted().text_sm();
+            ui.alert(&err).danger().icon(IconName::Error);
+            ui.text(format!("上次尝试保存到：{}", self.gate_folder.display()))
+                .text_sm()
+                .muted()
+                .selectable();
+            ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                if ui.button("关闭").clicked() {
+                    ui.close_dialog("gate");
+                }
+                if ui.button("选择其他文件夹").icon(IconName::FolderOpen).clicked() {
+                    choose = true;
+                }
+                if ui.button("重试").primary().icon(IconName::Refresh).clicked() {
+                    retry = true;
+                }
+            });
+        });
+        if retry {
+            let folder = backup::default_folder();
+            ui.close_dialog("gate");
+            self.start_initial_backup(folder);
+        }
+        if choose {
+            ui.show_file_dialog(
+                "gate-folder",
+                cpui::FileDialog::open_folder().title("选择首次备份的保存文件夹"),
+            );
+        }
+    }
+}
+
+pub fn fmt_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+impl App for RsenvApp {
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        self.tasks.set_waker(app.waker());
+        self.process_tasks();
+        if self.gate == Gate::Pending {
+            let folder = backup::default_folder();
+            self.start_initial_backup(folder);
+        }
+        if app.windows().is_empty() {
+            app.quit();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.process_tasks();
+        self.drain_effects(ui);
+        self.apply_theme_if_needed(ui);
+        self.handle_file_dialogs(ui);
+        self.handle_dropped(ui);
+        ui.set_toast_position(ToastPosition::BottomLeft);
+        if self.gate == Gate::Pending {
+            let folder = backup::default_folder();
+            self.start_initial_backup(folder);
+        }
+        let t = ui.theme();
+        ui.column().fill().children(|ui| {
+            self.top_bar(ui, t);
+            self.gate_banner(ui);
+            match self.page {
+                Page::Home => self.home_page(ui),
+                Page::Groups => self.groups_page(ui),
+                Page::Config => self.config_page(ui),
+            }
+        });
+        self.gate_dialog(ui);
+        self.home_dialogs(ui);
+        self.groups_dialogs(ui);
+        self.config_dialogs(ui);
+        self.drain_toasts(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app(page: Page) -> RsenvApp {
+        let mut app = RsenvApp::new();
+        app.gate = Gate::Done;
+        app.page = page;
+        let mut d = AppData::default();
+        d.ui.panels = crate::core::store::default_panels();
+        d.groups.push(crate::core::model::Group {
+            id: "g1".into(),
+            name: "测试组".into(),
+            scope: Scope::User,
+            variables: vec!["JAVA_HOME".into(), "PATH".into()],
+            schemes: vec![crate::core::model::Scheme {
+                id: "s1".into(),
+                name: "方案一".into(),
+                values: [("JAVA_HOME".to_string(), "C:\\jdk".to_string())].into_iter().collect(),
+            }],
+            active_scheme_id: Some("s1".into()),
+        });
+        d.settings.sensitive_keywords.push("token".into());
+        app.data = d;
+        app.query = String::new();
+        app
+    }
+
+    #[test]
+    fn renders_all_pages() {
+        for page in [Page::Home, Page::Groups, Page::Config] {
+            let mut app = test_app(page);
+            cpui::doctest::run(app);
+            app = test_app(page);
+            app.query = "path".into();
+            cpui::doctest::run(app);
+            let mut app = test_app(page);
+            app.data.settings.layout_mode = crate::core::model::LayoutMode::Table;
+            cpui::doctest::run(app);
+        }
+    }
+
+    #[test]
+    fn renders_dialogs() {
+        // 变量编辑抽屉
+        let mut app = test_app(Page::Home);
+        app.open_editor_for_test();
+        cpui::doctest::run(app);
+        // 全局路径检测
+        let mut app = test_app(Page::Home);
+        app.snap.user.push(crate::core::registry::RegVar {
+            name: "BAD_DIR".into(),
+            value: r"C:\rsenv-not-exist-xyz".into(),
+            expand: false,
+        });
+        app.snap.system.push(crate::core::registry::RegVar {
+            name: "Path".into(),
+            value: r"C:\rsenv-not-exist-xyz;C:\Windows".into(),
+            expand: false,
+        });
+        app.run_global_check_for_test();
+        cpui::doctest::run(app);
+        // 变量组与方案抽屉
+        let mut app = test_app(Page::Groups);
+        app.open_group_sheet_for_test();
+        cpui::doctest::run(app);
+        let mut app = test_app(Page::Groups);
+        app.open_scheme_sheet_for_test();
+        cpui::doctest::run(app);
+        // 导入抽屉（使用临时备份内容）
+        let mut app = test_app(Page::Config);
+        let p = std::env::temp_dir().join(format!("rsenv-test-import-{}.json", std::process::id()));
+        let cfg = backup::with_export_time(backup::build_config(&app.data, &app.snap));
+        backup::write_json(&p, &cfg).unwrap();
+        app.begin_import(p.clone());
+        cpui::doctest::run(app);
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+#[cfg(test)]
+impl RsenvApp {
+    fn open_editor_for_test(&mut self) {
+        let snap = self.snap.clone();
+        if let Some(v) = logic::merged_vars(&snap, &self.data, Scope::User).into_iter().next() {
+            self.open_editor(&v);
+        } else {
+            self.open_new_editor(Scope::User);
+        }
+    }
+    fn run_global_check_for_test(&mut self) {
+        self.run_global_check();
+    }
+    fn open_group_sheet_for_test(&mut self) {
+        let g = self.data.groups[0].clone();
+        self.open_edit_group(&g);
+    }
+    fn open_scheme_sheet_for_test(&mut self) {
+        let g = self.data.groups[0].clone();
+        let s = g.schemes[0].clone();
+        self.open_edit_scheme(&g, &s);
+    }
+}

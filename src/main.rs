@@ -1,0 +1,51 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! rsenv：Windows 环境变量管理桌面应用（Rust + CPUI）。
+
+mod app;
+#[allow(dead_code)]
+mod core;
+#[allow(dead_code)]
+mod platform;
+
+use cpui::{FontSpec, Locale, Options};
+
+/// 从本地设置读取界面字体（取第一个非通用字体名）。
+fn font_from_settings() -> Option<FontSpec> {
+    let store = core::store::Store::default_location().ok()?;
+    let data = store.load();
+    let generic = [
+        "serif",
+        "sans-serif",
+        "monospace",
+        "cursive",
+        "fantasy",
+        "system-ui",
+    ];
+    for part in data.settings.font_family.split(',') {
+        let name = part.trim().trim_matches(|c| c == '"' || c == '\'');
+        if name.is_empty() || generic.iter().any(|g| g.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        return Some(FontSpec::Name(name.to_string()));
+    }
+    None
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(core::elevation::HELPER_FLAG) {
+        std::process::exit(core::elevation::helper_main(&args[2..]));
+    }
+    let mut opts = Options::new("rsenv")
+        .size(1100, 720)
+        .min_size(800, 500)
+        .centered()
+        .locale(Locale::zh_cn());
+    if let Some(f) = font_from_settings() {
+        opts = opts.font(f);
+    }
+    if let Err(e) = cpui::run(opts, app::RsenvApp::new()) {
+        eprintln!("rsenv 启动失败: {e}");
+    }
+}

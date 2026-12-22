@@ -1,0 +1,202 @@
+//! 管理员检测与 UAC 提权 helper。
+//!
+//! 非管理员修改系统变量时，把操作序列写入临时 JSON，用 `runas` 以管理员身份启动本程序：
+//! `rsenv.exe --elevated-apply <json路径> <sha256>`。helper 校验文件哈希后执行，
+//! 防止临时文件在提权前被同用户的其他进程篡改。一批操作只弹一次 UAC。
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject,
+};
+use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+use super::model::{EnvOp, Scope};
+use super::registry;
+use crate::platform::{broadcast_env_change, wide};
+
+pub const HELPER_FLAG: &str = "--elevated-apply";
+const TIMEOUT_MS: u32 = 5 * 60 * 1000;
+
+#[derive(Debug)]
+pub enum ApplyError {
+    Cancelled,
+    Failed(String),
+}
+
+impl fmt::Display for ApplyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ApplyError::Cancelled => f.write_str("操作已取消：用户拒绝了 UAC 授权"),
+            ApplyError::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for ApplyError {}
+
+impl From<anyhow::Error> for ApplyError {
+    fn from(e: anyhow::Error) -> Self {
+        ApplyError::Failed(format!("{e:#}"))
+    }
+}
+
+/// 当前进程令牌是否已提升。
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut _ as *mut _,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn temp_file() -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("rsenv-elevate-{}-{nanos}.json", std::process::id()))
+}
+
+fn err_file(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".err");
+    PathBuf::from(p)
+}
+
+/// 以管理员身份执行系统变量操作（阻塞直到 helper 退出，应在后台线程调用）。
+pub fn run_elevated(ops: &[EnvOp]) -> Result<(), ApplyError> {
+    if ops.is_empty() {
+        return Ok(());
+    }
+    let json = serde_json::to_vec(ops).map_err(|e| ApplyError::Failed(e.to_string()))?;
+    let hash = sha256_hex(&json);
+    let path = temp_file();
+    std::fs::write(&path, &json).map_err(|e| ApplyError::Failed(format!("写入临时文件失败: {e}")))?;
+    let result = launch_and_wait(&path, &hash);
+    let err_path = err_file(&path);
+    let detail = std::fs::read_to_string(&err_path).ok();
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&err_path);
+    match result {
+        Ok(0) => Ok(()),
+        Ok(code) => Err(ApplyError::Failed(match detail {
+            Some(d) if !d.trim().is_empty() => format!("提权执行失败: {}", d.trim()),
+            _ => format!("提权执行失败，退出码: {code}"),
+        })),
+        Err(e) => Err(e),
+    }
+}
+
+fn launch_and_wait(path: &Path, hash: &str) -> Result<u32, ApplyError> {
+    let exe = std::env::current_exe().map_err(|e| ApplyError::Failed(format!("获取程序路径失败: {e}")))?;
+    let exe_w = wide(&exe);
+    let verb = wide("runas");
+    let params = wide(format!("{HELPER_FLAG} \"{}\" {hash}", path.display()));
+    unsafe {
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = exe_w.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = SW_HIDE;
+        if ShellExecuteExW(&mut info) == 0 {
+            let code = GetLastError();
+            return Err(if code == ERROR_CANCELLED {
+                ApplyError::Cancelled
+            } else {
+                ApplyError::Failed(format!("启动提权进程失败，错误码: {code}"))
+            });
+        }
+        if info.hProcess.is_null() {
+            return Err(ApplyError::Failed("未获得提权进程句柄".into()));
+        }
+        let wait = WaitForSingleObject(info.hProcess, TIMEOUT_MS);
+        let mut code = 1u32;
+        let got = GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        if wait != WAIT_OBJECT_0 {
+            return Err(ApplyError::Failed("提权进程超时".into()));
+        }
+        if got == 0 {
+            return Err(ApplyError::Failed("无法获取提权进程退出码".into()));
+        }
+        Ok(code)
+    }
+}
+
+/// helper 入口：返回进程退出码。
+pub fn helper_main(args: &[String]) -> i32 {
+    let (Some(path), Some(hash)) = (args.first(), args.get(1)) else {
+        return 2;
+    };
+    let path = PathBuf::from(path);
+    let fail = |code: i32, msg: String| {
+        let _ = std::fs::write(err_file(&path), msg);
+        code
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => return fail(3, format!("读取操作文件失败: {e}")),
+    };
+    if !sha256_hex(&bytes).eq_ignore_ascii_case(hash) {
+        return fail(4, "操作文件校验失败，已拒绝执行".into());
+    }
+    let ops: Vec<EnvOp> = match serde_json::from_slice(&bytes) {
+        Ok(o) => o,
+        Err(e) => return fail(5, format!("解析操作文件失败: {e}")),
+    };
+    match registry::apply_direct(Scope::System, &ops) {
+        Ok(()) => {
+            broadcast_env_change();
+            0
+        }
+        Err(e) => fail(6, format!("{e:#}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_is_stable() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn helper_rejects_tampered_file() {
+        let path = temp_file();
+        std::fs::write(&path, br#"[{"op":"delete","name":"X"}]"#).unwrap();
+        let code = helper_main(&[path.display().to_string(), "00".into()]);
+        assert_eq!(code, 4);
+        assert!(std::fs::read_to_string(err_file(&path)).unwrap().contains("校验失败"));
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(err_file(&path));
+    }
+}

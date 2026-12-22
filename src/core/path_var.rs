@@ -1,0 +1,216 @@
+//! Path 类（分号分隔的路径列表）变量的识别、拆分与路径检测。
+//!
+//! 旧插件在主页、diff、增量导入中使用了不同的 Path 判定口径，这里统一为
+//! [`is_path_list_var`] 一处规则。
+
+use std::path::Path;
+
+/// 是否看起来像文件系统路径（盘符、UNC、含斜杠、含 `%VAR%`）。
+pub fn is_path_like(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let s = t.strip_prefix("file:").unwrap_or(t);
+    let b = s.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/');
+    drive
+        || s.starts_with(r"\\")
+        || s.contains('\\')
+        || (s.contains('/') && !s.contains("://"))
+        || has_env_ref(s)
+}
+
+fn has_env_ref(s: &str) -> bool {
+    let mut parts = s.split('%');
+    parts.next();
+    // `%X%`：至少两个 `%` 且中间非空
+    let rest: Vec<&str> = parts.collect();
+    rest.len() >= 2 && rest[..rest.len() - 1].iter().any(|p| !p.is_empty())
+}
+
+/// 按 `;` 拆分，去空白，去空项。
+pub fn split_path_value(value: &str) -> Vec<String> {
+    value
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+pub fn is_path_var_name(name: &str) -> bool {
+    name.trim().to_lowercase().contains("path")
+}
+
+/// 名字含 path 但不是路径列表的已知变量（如 PATHEXT 是扩展名列表）。
+fn is_non_path_list_name(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case("pathext")
+}
+
+/// 统一规则：值含 `;` 且拆分后多于一项，并且任一项像路径，
+/// 或者变量名含 `path`（但排除 PATHEXT 这类非路径列表）。
+pub fn is_path_list_var(name: &str, value: &str) -> bool {
+    let v = value.trim();
+    if !v.contains(';') {
+        return false;
+    }
+    let segs = split_path_value(v);
+    segs.len() > 1
+        && (segs.iter().any(|s| is_path_like(s))
+            || (is_path_var_name(name) && !is_non_path_list_name(name)))
+}
+
+/// 用 lookup 展开 `%VAR%`；找不到的保留原样。
+pub fn expand_with(s: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) if end > 0 => {
+                let name = &after[..end];
+                match lookup(name) {
+                    Some(v) => out.push_str(&v),
+                    None => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            Some(_) => {
+                // `%%`：原样保留第一个 `%`，第二个参与后续匹配
+                out.push('%');
+                rest = after;
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 清理 `file:` 前缀与首尾引号/空白，得到可检测的路径文本。
+pub fn clean_path(s: &str) -> &str {
+    let t = s.trim();
+    let t = t.strip_prefix("file:").unwrap_or(t);
+    t.trim_matches('"')
+}
+
+/// 路径状态：不存在 / 文件 / 目录。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathKind {
+    Missing,
+    File,
+    Dir,
+}
+
+pub fn path_kind(expanded: &str) -> PathKind {
+    let p = Path::new(expanded);
+    match std::fs::metadata(p) {
+        Ok(m) if m.is_dir() => PathKind::Dir,
+        Ok(_) => PathKind::File,
+        Err(_) => PathKind::Missing,
+    }
+}
+
+/// 不区分大小写去重（保留首次出现的顺序）。
+pub fn dedupe_paths(items: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    items
+        .iter()
+        .filter(|s| {
+            let k = s.trim().to_lowercase();
+            k.is_empty() || seen.insert(k)
+        })
+        .cloned()
+        .collect()
+}
+
+/// 合并路径列表：保留 base 顺序，追加 extra 中不重复的项。
+pub fn merge_paths(base: &[String], extra: &[String]) -> Vec<String> {
+    let mut seen: std::collections::HashSet<String> = base.iter().map(|s| s.trim().to_lowercase()).collect();
+    let mut out = base.to_vec();
+    for e in extra {
+        if seen.insert(e.trim().to_lowercase()) {
+            out.push(e.clone());
+        }
+    }
+    out
+}
+
+/// 仅允许 http/https URL。
+pub fn is_url(s: &str) -> bool {
+    let t = s.trim();
+    let lower = t.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !t.contains(char::is_whitespace) && !t.contains(';')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_like() {
+        assert!(is_path_like(r"C:\Windows"));
+        assert!(is_path_like("D:/tools"));
+        assert!(is_path_like(r"\\server\share"));
+        assert!(is_path_like("%JAVA_HOME%"));
+        assert!(is_path_like("bin/tool"));
+        assert!(!is_path_like("https://example.com"));
+        assert!(!is_path_like("hello"));
+        assert!(!is_path_like("100%"));
+    }
+
+    #[test]
+    fn path_list_rule() {
+        assert!(is_path_list_var("Path", r"C:\a;C:\b"));
+        assert!(is_path_list_var("PSModulePath", r"C:\a;C:\b"));
+        assert!(is_path_list_var("FOO", r"C:\a;x"));
+        assert!(is_path_list_var("CLASSPATH", ".;lib"));
+        assert!(!is_path_list_var("PATHEXT", ".COM;.EXE;.BAT"));
+        assert!(!is_path_list_var("Path", r"C:\a"));
+        assert!(!is_path_list_var("Path", r"C:\a;"));
+        assert!(!is_path_list_var("FOO", "a;b"));
+    }
+
+    #[test]
+    fn expand() {
+        let f = |n: &str| (n.eq_ignore_ascii_case("home")).then(|| "C:\\Users\\me".to_string());
+        assert_eq!(expand_with(r"%HOME%\bin", f), r"C:\Users\me\bin");
+        assert_eq!(expand_with(r"%NOPE%\bin", f), r"%NOPE%\bin");
+        assert_eq!(expand_with("100%", f), "100%");
+        assert_eq!(expand_with("a%%b", f), "a%%b", "与 ExpandEnvironmentStrings 一致，原样保留");
+    }
+
+    #[test]
+    fn dedupe_and_merge() {
+        let v: Vec<String> = [r"C:\a", r"c:\A", r"C:\b"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(dedupe_paths(&v), vec![r"C:\a".to_string(), r"C:\b".to_string()]);
+        let extra: Vec<String> = [r"C:\B", r"C:\c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(merge_paths(&v[..1], &extra), vec![r"C:\a", r"C:\B", r"C:\c"]);
+    }
+
+    #[test]
+    fn url() {
+        assert!(is_url("https://example.com/x"));
+        assert!(is_url("http://localhost:8080"));
+        assert!(!is_url("ftp://x"));
+        assert!(!is_url("https://"));
+        assert!(!is_url("https://a b"));
+    }
+}

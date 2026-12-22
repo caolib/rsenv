@@ -1,0 +1,408 @@
+//! 与 UI 无关的视图数据与本地数据操作。
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use crate::core::env::Snapshot;
+use crate::core::model::{AltValue, EnvOp, MAX_ALTERNATIVES, Scope, now_ms};
+use crate::core::path_var::{
+    PathKind, clean_path, is_path_like, is_path_list_var, is_url, path_kind, split_path_value,
+};
+use crate::core::store::AppData;
+
+/// 主页展示用的变量（注册表中的 + 本地禁用的）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct VarView {
+    pub scope: Scope,
+    pub name: String,
+    pub value: String,
+    pub disabled: bool,
+    pub disabled_at: i64,
+    pub is_path: bool,
+}
+
+/// 合并注册表变量与禁用变量；同名以禁用为准。排序：启用在前（按名称），禁用按禁用时间。
+pub fn merged_vars(snap: &Snapshot, data: &AppData, scope: Scope) -> Vec<VarView> {
+    let disabled = data.disabled.get(scope);
+    let mut out: Vec<VarView> = snap
+        .vars(scope)
+        .iter()
+        .filter(|v| !disabled.keys().any(|k| k.eq_ignore_ascii_case(&v.name)))
+        .map(|v| VarView {
+            scope,
+            name: v.name.clone(),
+            value: v.value.clone(),
+            disabled: false,
+            disabled_at: 0,
+            is_path: is_path_list_var(&v.name, &v.value),
+        })
+        .collect();
+    out.extend(disabled.iter().map(|(name, d)| VarView {
+        scope,
+        name: name.clone(),
+        value: d.value.clone(),
+        disabled: true,
+        disabled_at: d.disabled_at,
+        is_path: is_path_list_var(name, &d.value),
+    }));
+    out.sort_by(|a, b| {
+        a.disabled
+            .cmp(&b.disabled)
+            .then_with(|| {
+                if a.disabled {
+                    a.disabled_at.cmp(&b.disabled_at)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
+}
+
+pub fn matches(v: &VarView, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let q = query.to_lowercase();
+    v.name.to_lowercase().contains(&q) || v.value.to_lowercase().contains(&q)
+}
+
+/// 敏感值遮挡（与旧插件一致）：长度 > 10 时显示前一半 + `...`，否则原样显示。
+pub fn mask_value(value: &str) -> String {
+    let n = value.chars().count();
+    if n > 10 {
+        let keep = n.div_ceil(2);
+        format!("{}...", value.chars().take(keep).collect::<String>())
+    } else {
+        value.to_string()
+    }
+}
+
+// ------------------------------------------------------------ 路径检测
+
+/// 路径状态缓存（按展开后的路径），避免每帧访问文件系统。刷新时清空。
+#[derive(Default)]
+pub struct PathCache(RefCell<HashMap<String, PathKind>>);
+
+impl PathCache {
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+
+    /// 展开 `%VAR%` 后的路径文本。
+    pub fn expand(snap: &Snapshot, raw: &str) -> String {
+        snap.expand(clean_path(raw))
+    }
+
+    pub fn kind(&self, snap: &Snapshot, raw: &str) -> PathKind {
+        let expanded = Self::expand(snap, raw);
+        if expanded.trim().is_empty() {
+            return PathKind::Missing;
+        }
+        if let Some(k) = self.0.borrow().get(&expanded) {
+            return *k;
+        }
+        let k = path_kind(&expanded);
+        self.0.borrow_mut().insert(expanded, k);
+        k
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CheckItem {
+    /// 值本身是一个路径的普通变量
+    Var { name: String, value: String },
+    /// Path 类变量中的一项
+    PathItem { name: String, item: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    pub scope: Scope,
+    pub item: CheckItem,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GlobalCheck {
+    pub total: usize,
+    pub exist: usize,
+    pub missing: Vec<Candidate>,
+}
+
+/// 检测两个作用域中所有像路径的值（不含禁用变量）。
+pub fn global_check(snap: &Snapshot, kind: impl Fn(&str) -> PathKind) -> GlobalCheck {
+    let mut out = GlobalCheck::default();
+    for scope in Scope::ALL {
+        for v in snap.vars(scope) {
+            if is_path_list_var(&v.name, &v.value) {
+                for item in split_path_value(&v.value).into_iter().filter(|s| is_path_like(s)) {
+                    out.total += 1;
+                    if kind(&item) == PathKind::Missing {
+                        out.missing.push(Candidate {
+                            scope,
+                            item: CheckItem::PathItem { name: v.name.clone(), item },
+                            selected: true,
+                        });
+                    } else {
+                        out.exist += 1;
+                    }
+                }
+            } else if is_path_like(&v.value) && !is_url(&v.value) {
+                out.total += 1;
+                if kind(&v.value) == PathKind::Missing {
+                    out.missing.push(Candidate {
+                        scope,
+                        item: CheckItem::Var { name: v.name.clone(), value: v.value.clone() },
+                        selected: true,
+                    });
+                } else {
+                    out.exist += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Removal {
+    pub system: Vec<EnvOp>,
+    pub user: Vec<EnvOp>,
+    pub vars: usize,
+    pub items: usize,
+    /// 删除后会变空而被跳过的 Path 变量
+    pub skipped: Vec<String>,
+}
+
+/// 把选中的检测结果转换为注册表操作。Path 变量删到为空时跳过，避免清空 PATH。
+pub fn removal_ops(snap: &Snapshot, list: &[Candidate]) -> Removal {
+    let mut out = Removal::default();
+    for scope in Scope::ALL {
+        let mut ops = Vec::new();
+        let mut per_var: Vec<(String, Vec<String>)> = Vec::new();
+        for c in list.iter().filter(|c| c.selected && c.scope == scope) {
+            match &c.item {
+                CheckItem::Var { name, .. } => {
+                    ops.push(EnvOp::delete(name.clone()));
+                    out.vars += 1;
+                }
+                CheckItem::PathItem { name, item } => match per_var.iter_mut().find(|(n, _)| n == name) {
+                    Some((_, items)) => items.push(item.clone()),
+                    None => per_var.push((name.clone(), vec![item.clone()])),
+                },
+            }
+        }
+        for (name, remove) in per_var {
+            let Some(cur) = snap.find(scope, &name) else { continue };
+            let before = split_path_value(&cur.value);
+            let keep: Vec<String> = before.iter().filter(|s| !remove.contains(s)).cloned().collect();
+            if keep.is_empty() {
+                out.skipped.push(name);
+                continue;
+            }
+            out.items += before.len() - keep.len();
+            ops.push(EnvOp::set(cur.name.clone(), keep.join(";")));
+        }
+        match scope {
+            Scope::System => out.system = ops,
+            Scope::User => out.user = ops,
+        }
+    }
+    out
+}
+
+/// Path 编辑列表是否有未保存修改。
+pub fn path_dirty(items: &[String], original: &str) -> bool {
+    items.join(";") != split_path_value(original).join(";")
+}
+
+/// 保存用：去空白、去空项后拼接。
+pub fn join_path_items(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// 复制名称时 `NAME (1)`、`NAME (2)`…… 取第一个不重复的。
+pub fn copy_name(base: &str, exists: impl Fn(&str) -> bool) -> String {
+    (1..)
+        .map(|i| format!("{base} ({i})"))
+        .find(|n| !exists(n))
+        .unwrap_or_else(|| base.to_string())
+}
+
+/// 相对时间（刚刚 / N 分钟前 / N 小时前 / N 天前），超过 30 天显示日期。
+pub fn relative_time(ms: i64, now: i64) -> String {
+    let d = (now - ms).max(0) / 1000;
+    match d {
+        0..60 => "刚刚".into(),
+        60..3600 => format!("{} 分钟前", d / 60),
+        3600..86400 => format!("{} 小时前", d / 3600),
+        86400..2_592_000 => format!("{} 天前", d / 86400),
+        _ => full_time(ms),
+    }
+}
+
+pub fn full_time(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+/// 解析 `KEY=VALUE` 快捷输入。
+pub fn parse_kv(s: &str) -> Option<(String, String)> {
+    let (k, v) = s.split_once('=')?;
+    let k = k.trim();
+    if k.is_empty() {
+        return None;
+    }
+    Some((k.to_string(), v.trim().to_string()))
+}
+
+// ------------------------------------------------------------ 备用值
+
+pub fn alternatives<'a>(data: &'a AppData, scope: Scope, name: &str) -> &'a [AltValue] {
+    data.alternatives
+        .get(scope)
+        .get(name.trim())
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+/// 添加备用值：同值去重并移到最前，最多保留 20 条。note 为 None 时保留原备注。
+pub fn add_alternative(data: &mut AppData, scope: Scope, name: &str, value: &str, note: Option<&str>) {
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let list = data.alternatives.get_mut(scope).entry(name.to_string()).or_default();
+    let old_note = list.iter().find(|a| a.value == value).map(|a| a.note.clone());
+    list.retain(|a| a.value != value);
+    list.insert(
+        0,
+        AltValue {
+            value: value.to_string(),
+            note: note.map(String::from).or(old_note).unwrap_or_default(),
+            added_at: Some(now_ms()),
+        },
+    );
+    list.truncate(MAX_ALTERNATIVES);
+}
+
+pub fn remove_alternative(data: &mut AppData, scope: Scope, name: &str, value: &str) {
+    let map = data.alternatives.get_mut(scope);
+    if let Some(list) = map.get_mut(name) {
+        list.retain(|a| a.value != value);
+        if list.is_empty() {
+            map.remove(name);
+        }
+    }
+}
+
+pub fn set_alternative_note(data: &mut AppData, scope: Scope, name: &str, value: &str, note: &str) {
+    if let Some(list) = data.alternatives.get_mut(scope).get_mut(name)
+        && let Some(a) = list.iter_mut().find(|a| a.value == value)
+    {
+        a.note = note.trim().to_string();
+    }
+}
+
+pub fn move_alternatives(data: &mut AppData, scope: Scope, from: &str, to: &str) {
+    if from == to {
+        return;
+    }
+    let map = data.alternatives.get_mut(scope);
+    if let Some(list) = map.remove(from) {
+        map.insert(to.to_string(), list);
+    }
+}
+
+pub fn remove_all_alternatives(data: &mut AppData, scope: Scope, name: &str) {
+    data.alternatives.get_mut(scope).remove(name);
+}
+
+/// 删除禁用记录（不区分大小写）。
+pub fn remove_disabled(data: &mut AppData, scope: Scope, name: &str) {
+    data.disabled.get_mut(scope).retain(|k, _| !k.eq_ignore_ascii_case(name));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::DisabledVar;
+    use crate::core::registry::RegVar;
+
+    #[test]
+    fn merge_and_sort() {
+        let rv = |n: &str, v: &str| RegVar { name: n.into(), value: v.into(), expand: false };
+        let snap = Snapshot { system: vec![], user: vec![rv("b", "1"), rv("A", "2"), rv("X", "reg")] };
+        let mut data = AppData::default();
+        data.disabled.user.insert("x".into(), DisabledVar { value: "local".into(), disabled_at: 2 });
+        data.disabled.user.insert("Z".into(), DisabledVar { value: "z".into(), disabled_at: 1 });
+        let names: Vec<_> = merged_vars(&snap, &data, Scope::User).into_iter().map(|v| (v.name, v.disabled)).collect();
+        assert_eq!(
+            names,
+            vec![("A".into(), false), ("b".into(), false), ("Z".into(), true), ("x".into(), true)]
+        );
+    }
+
+    #[test]
+    fn kv_and_mask() {
+        assert_eq!(parse_kv(" A = b=c "), Some(("A".into(), "b=c".into())));
+        assert_eq!(parse_kv("=x"), None);
+        assert_eq!(mask_value("abcdefghijkl"), "abcdef...");
+        assert_eq!(mask_value("abc"), "abc");
+    }
+
+    #[test]
+    fn check_and_remove() {
+        let rv = |n: &str, v: &str| RegVar { name: n.into(), value: v.into(), expand: false };
+        let snap = Snapshot {
+            system: vec![rv("Path", r"C:\ok;C:\gone;C:\gone2"), rv("ONLY", r"C:\gone;C:\gone2")],
+            user: vec![rv("HOME_DIR", r"C:\gone"), rv("URL", "https://a.com/x"), rv("N", "1")],
+        };
+        let kind = |s: &str| if s.contains("gone") { PathKind::Missing } else { PathKind::Dir };
+        let c = global_check(&snap, kind);
+        assert_eq!((c.total, c.exist, c.missing.len()), (6, 1, 5));
+        let r = removal_ops(&snap, &c.missing);
+        assert_eq!(r.system, vec![EnvOp::set("Path", r"C:\ok")]);
+        assert_eq!(r.user, vec![EnvOp::delete("HOME_DIR")]);
+        assert_eq!((r.vars, r.items, r.skipped.clone()), (1, 2, vec!["ONLY".to_string()]));
+    }
+
+    #[test]
+    fn path_helpers() {
+        let items = vec!["a".to_string(), " b ".to_string(), String::new()];
+        assert!(path_dirty(&items, "a;b"));
+        assert_eq!(join_path_items(&items), "a;b");
+        assert!(!path_dirty(&["a".into(), "b".into()], "a; b;"));
+        assert_eq!(copy_name("S", |n| n == "S (1)"), "S (2)");
+        assert_eq!(relative_time(0, 30_000), "刚刚");
+        assert_eq!(relative_time(0, 7_200_000), "2 小时前");
+    }
+
+    #[test]
+    fn alternatives_ops() {
+        let mut d = AppData::default();
+        add_alternative(&mut d, Scope::User, "K", "1", Some("one"));
+        add_alternative(&mut d, Scope::User, "K", "2", None);
+        add_alternative(&mut d, Scope::User, "K", "1", None);
+        let l = alternatives(&d, Scope::User, "K");
+        assert_eq!(l[0].value, "1");
+        assert_eq!(l[0].note, "one", "重复添加保留备注");
+        assert_eq!(l.len(), 2);
+        for i in 0..30 {
+            add_alternative(&mut d, Scope::User, "K", &i.to_string(), None);
+        }
+        assert_eq!(alternatives(&d, Scope::User, "K").len(), MAX_ALTERNATIVES);
+        move_alternatives(&mut d, Scope::User, "K", "K2");
+        assert!(alternatives(&d, Scope::User, "K").is_empty());
+        remove_alternative(&mut d, Scope::User, "K2", "29");
+        assert_eq!(alternatives(&d, Scope::User, "K2")[0].value, "28");
+    }
+}
