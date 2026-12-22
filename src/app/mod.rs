@@ -94,6 +94,10 @@ pub struct RsenvApp {
     pub toasts: Vec<ToastMsg>,
     pub pending_effects: Vec<Effect>,
     pub applied_theme: Option<(ThemeMode, String, crate::core::model::Language)>,
+    /// 上次自动刷新环境变量的时间
+    pub last_refresh: std::time::Instant,
+    /// 窗口几何变化后延迟写入本地存储的时间点
+    pub window_save_at: Option<std::time::Instant>,
 
     // ---------------- 主页
     pub query: String,
@@ -162,6 +166,8 @@ impl RsenvApp {
             toasts: Vec::new(),
             pending_effects: Vec::new(),
             applied_theme: None,
+            last_refresh: std::time::Instant::now(),
+            window_save_at: None,
             query: String::new(),
             path_cache: PathCache::default(),
             path_edits: HashMap::new(),
@@ -232,6 +238,40 @@ impl RsenvApp {
         self.prune_path_edits();
         self.is_admin = elevation::is_elevated();
         self.toast(ToastTone::Info, crate::t!("app-refreshed"), None);
+    }
+
+    /// 定时静默刷新：仅在注册表内容变化时更新快照与缓存，不打扰用户编辑。
+    fn auto_refresh(&mut self) {
+        match Snapshot::load() {
+            Ok(s) => {
+                if s == self.snap && self.snap_err.is_none() {
+                    return;
+                }
+                self.snap = s;
+                self.snap_err = None;
+            }
+            Err(e) => {
+                let msg = crate::t!("app-load-env-failed", error = format!("{e:#}"));
+                if self.snap_err.as_deref() != Some(msg.as_str()) {
+                    self.snap_err = Some(msg);
+                }
+                return;
+            }
+        }
+        self.path_cache.clear();
+        self.prune_path_edits();
+        self.is_admin = elevation::is_elevated();
+    }
+
+    fn poll_auto_refresh(&mut self, ui: &mut Ui<'_>) {
+        const INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+        let now = std::time::Instant::now();
+        if now.saturating_duration_since(self.last_refresh) >= INTERVAL {
+            self.last_refresh = now;
+            self.auto_refresh();
+        }
+        let elapsed = std::time::Instant::now().saturating_duration_since(self.last_refresh);
+        ui.request_repaint_after(INTERVAL.saturating_sub(elapsed));
     }
 
     /// 丢弃与最新数据一致的 Path 编辑；保留尚未保存的编辑。
@@ -347,7 +387,17 @@ impl RsenvApp {
 
     // ------------------------------------------------------------ 任务结果
 
-    fn sample_window_state(&mut self, ui: &Ui<'_>) {
+    fn sample_window_state(&mut self, ui: &mut Ui<'_>) {
+        let now = std::time::Instant::now();
+        if let Some(at) = self.window_save_at {
+            if now >= at {
+                self.save_store();
+                self.window_save_at = None;
+            } else {
+                // 每帧都重新安排唤醒，避免被其他定时器覆盖
+                ui.request_repaint_after(at.saturating_duration_since(now));
+            }
+        }
         let maximized = ui.window_maximized();
         let mut w = self.data.ui.window;
         if maximized {
@@ -366,7 +416,13 @@ impl RsenvApp {
                 }
             }
         }
-        self.data.ui.window = w;
+        if w != self.data.ui.window {
+            self.data.ui.window = w;
+            // 移动/缩放过程中防抖，停止后延迟写入磁盘（即使进程被强制结束也能恢复）
+            let delay = std::time::Duration::from_millis(400);
+            self.window_save_at = Some(now + delay);
+            ui.request_repaint_after(delay);
+        }
     }
 
     fn process_tasks(&mut self) {
@@ -633,8 +689,6 @@ impl RsenvApp {
         let focus_search = ui.action(Cmd::Find);
         let refresh_key = ui.action(Cmd::Refresh);
         let new_var = ui.action(Cmd::NewVar);
-        let mut refresh = false;
-        let mut check = false;
         let mut add_group = false;
         let mut minimize = false;
         let mut toggle_maximize = false;
@@ -671,12 +725,6 @@ impl RsenvApp {
                             .response();
                         if focus_search {
                             ui.focus(&search);
-                        }
-                        if ui.button(crate::t!("app-refresh")).icon(IconName::Refresh).clicked() {
-                            refresh = true;
-                        }
-                        if ui.button(crate::t!("app-check-paths")).icon(IconName::FileSearch).clicked() {
-                            check = true;
                         }
                     }
                     Page::Groups => {
@@ -742,11 +790,8 @@ impl RsenvApp {
                     close = true;
                 }
             });
-        if refresh || (refresh_key && matches!(self.page, Page::Env | Page::Path)) {
+        if refresh_key && matches!(self.page, Page::Env | Page::Path) {
             self.refresh();
-        }
-        if check {
-            self.run_global_check();
         }
         if new_var && matches!(self.page, Page::Env | Page::Path) && self.gate == Gate::Done {
             self.open_new_editor(Scope::User);
@@ -781,6 +826,7 @@ impl RsenvApp {
         };
         let sys_paths = path_counts(Scope::System);
         let usr_paths = path_counts(Scope::User);
+        let mut check = false;
         ui.row()
             .w_fill()
             .h(26)
@@ -833,6 +879,15 @@ impl RsenvApp {
                     }
                 }
                 ui.spacer();
+                if matches!(self.page, Page::Env | Page::Path)
+                    && ui
+                        .button(crate::t!("app-check-paths"))
+                        .icon(IconName::FileSearch)
+                        .small()
+                        .clicked()
+                {
+                    check = true;
+                }
                 if self.page == Page::Env {
                     let mut lm = self.data.settings.layout_mode;
                     let changed = ui.segmented(&mut lm).small().children(|g| {
@@ -856,6 +911,9 @@ impl RsenvApp {
                     .text_sm()
                     .muted();
             });
+        if check {
+            self.run_global_check();
+        }
     }
 
     fn gate_banner(&mut self, ui: &mut Ui<'_>) {
@@ -1028,6 +1086,7 @@ impl App for RsenvApp {
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         crate::i18n::set_locale(self.data.settings.language);
+        self.poll_auto_refresh(ui);
         self.sample_window_state(ui);
         self.process_tasks();
         self.drain_effects(ui);

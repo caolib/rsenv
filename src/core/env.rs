@@ -5,7 +5,7 @@ use super::model::{EnvOp, Scope};
 use super::registry::{self, RegVar};
 use crate::platform;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub system: Vec<RegVar>,
     pub user: Vec<RegVar>,
