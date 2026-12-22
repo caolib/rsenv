@@ -174,6 +174,7 @@ fn shades(card: Color, color: Color, dark: bool) -> (Color, Color, Color) {
 enum ViewRow {
     Line(usize),
     Fold { start: usize, count: usize },
+    Unfold { start: usize, count: usize },
 }
 
 fn is_unchanged(row: &SplitRow) -> bool {
@@ -199,6 +200,10 @@ pub fn diff_view(ui: &mut Ui<'_>, rows: &[DiffRow], height: f32, expanded: &mut 
                 i += 1;
             }
             if expanded.contains(&start) {
+                view.push(ViewRow::Unfold {
+                    start,
+                    count: i - start,
+                });
                 for idx in start..i {
                     view.push(ViewRow::Line(idx));
                 }
@@ -218,7 +223,7 @@ pub fn diff_view(ui: &mut Ui<'_>, rows: &[DiffRow], height: f32, expanded: &mut 
     let (add_line, add_word, add_edge) = shades(card, t.success, dark);
     let (del_line, del_word, del_edge) = shades(card, t.danger, dark);
     let n = view.len();
-    let mut toggle: Option<usize> = None;
+    let mut toggle: Option<(usize, bool)> = None;
     ui.list(n)
         .estimated_row_height(22)
         .h(height)
@@ -244,7 +249,29 @@ pub fn diff_view(ui: &mut Ui<'_>, rows: &[DiffRow], height: f32, expanded: &mut 
                             .muted();
                     });
                 if resp.clicked() {
-                    toggle = Some(*start);
+                    toggle = Some((*start, true));
+                }
+            }
+            ViewRow::Unfold { start, count } => {
+                let ((), resp) = ui
+                    .row()
+                    .w_fill()
+                    .min_h(22)
+                    .px(8)
+                    .gap(6)
+                    .items_center()
+                    .bg(t.muted)
+                    .hover(|s| s.bg(t.border))
+                    .children_with_response(|ui| {
+                        ui.icon(cpui::IconName::ChevronDown)
+                            .size(14)
+                            .text_color(t.muted_foreground);
+                        ui.text(crate::t!("app-diff-folded", count = *count))
+                            .text_sm()
+                            .muted();
+                    });
+                if resp.clicked() {
+                    toggle = Some((*start, false));
                 }
             }
             ViewRow::Line(idx) => {
@@ -345,8 +372,12 @@ pub fn diff_view(ui: &mut Ui<'_>, rows: &[DiffRow], height: f32, expanded: &mut 
                 });
             }
         });
-    if let Some(start) = toggle {
-        expanded.insert(start);
+    if let Some((start, open)) = toggle {
+        if open {
+            expanded.insert(start);
+        } else {
+            expanded.remove(&start);
+        }
     }
 }
 
