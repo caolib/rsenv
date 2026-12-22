@@ -12,7 +12,7 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Setup Rust
         shell: pwsh
@@ -44,8 +44,7 @@ jobs:
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          $lang = "${env:ProgramFiles(x86)}\Inno Setup 6\Languages\ChineseSimplified.isl"
-          if (!(Test-Path $iscc) -or !(Test-Path $lang)) {
+          if (!(Test-Path $iscc)) {
             choco install innosetup -y --no-progress --force
           }
           "ISCC=$iscc" >> $env:GITHUB_ENV
