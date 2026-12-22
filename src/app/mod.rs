@@ -51,7 +51,8 @@ pub fn keymap() -> cpui::Keymap {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    Home,
+    Env,
+    Path,
     Groups,
     Config,
 }
@@ -147,7 +148,7 @@ impl RsenvApp {
             snap,
             snap_err,
             tasks: Tasks::default(),
-            page: Page::Home,
+            page: Page::Env,
             is_admin: elevation::is_elevated(),
             gate,
             gate_folder,
@@ -484,10 +485,7 @@ impl RsenvApp {
         self.applied_theme = Some(key.clone());
         let rgb = crate::core::model::parse_color_u32(&key.1).unwrap_or(0x2563eb);
         let accent = Color::hex(rgb);
-        ui.set_themes(
-            Theme::light().with_accent(accent),
-            Theme::dark().with_accent(accent),
-        );
+        ui.set_themes(app_theme(false, accent), app_theme(true, accent));
         ui.set_appearance(match key.0 {
             ThemeMode::Light => Appearance::Light,
             ThemeMode::Dark => Appearance::Dark,
@@ -559,19 +557,24 @@ impl RsenvApp {
     // ------------------------------------------------------------ 布局
 
     fn top_bar(&mut self, ui: &mut Ui<'_>, t: Theme) {
+        let maximized = ui.window_maximized();
+        let mut minimize = false;
+        let mut toggle_maximize = false;
+        let mut close = false;
         ui.row()
             .w_fill()
+            .min_h(44)
             .px(14)
-            .py(10)
             .gap(10)
             .items_center()
             .bg(t.surface)
             .border(1, t.border)
+            .drag_window()
             .children(|ui| {
-                ui.spacer();
                 let mut page = self.page;
                 let changed = ui.segmented(&mut page).children(|g| {
-                    g.item(Page::Home, "环境变量").icon(IconName::KeyValue);
+                    g.item(Page::Env, "环境变量").icon(IconName::KeyValue);
+                    g.item(Page::Path, "Path 变量").icon(IconName::Folder);
                     g.item(Page::Groups, "变量组").icon(IconName::Layers);
                     g.item(Page::Config, "配置").icon(IconName::Settings);
                 });
@@ -579,12 +582,76 @@ impl RsenvApp {
                     self.page = page;
                 }
                 ui.spacer();
+                if ui
+                    .button("")
+                    .icon(IconName::Minus)
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tab_stop(false)
+                    .tooltip("最小化")
+                    .clicked()
+                {
+                    minimize = true;
+                }
+                if ui
+                    .button("")
+                    .icon(if maximized {
+                        IconName::WindowRestore
+                    } else {
+                        IconName::WindowMaximize
+                    })
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tab_stop(false)
+                    .maximize_button()
+                    .tooltip(if maximized { "还原" } else { "最大化" })
+                    .clicked()
+                {
+                    toggle_maximize = true;
+                }
+                if ui
+                    .button("")
+                    .icon(IconName::Close)
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tab_stop(false)
+                    .tooltip("关闭")
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+        if minimize {
+            ui.minimize_window();
+        }
+        if toggle_maximize {
+            ui.set_window_maximized(!maximized);
+        }
+        if close {
+            ui.request_close();
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui<'_>, t: Theme) {
+        ui.row()
+            .w_fill()
+            .h(26)
+            .px(14)
+            .gap(8)
+            .items_center()
+            .bg(t.muted)
+            .border(1, t.border)
+            .children(|ui| {
                 if self.is_admin {
                     ui.badge("管理员").success().icon(IconName::ShieldCheck);
                 } else {
                     let r = ui.badge("非管理员").warning().icon(IconName::Shield).response();
                     ui.tooltip(&r, "当前为非管理员身份，修改系统变量时将弹出 UAC 授权窗口");
                 }
+                ui.spacer();
                 ui.text(format!("v{}", env!("CARGO_PKG_VERSION")))
                     .text_sm()
                     .muted();
@@ -702,6 +769,27 @@ pub fn fmt_size(bytes: u64) -> String {
     }
 }
 
+/// 自定义主题：拉开页面背景、卡片与边框的层次。
+fn app_theme(dark: bool, accent: Color) -> Theme {
+    if dark {
+        let mut t = Theme::dark();
+        t.background = Color::hex(0x111114);
+        t.surface = Color::hex(0x1c1c22);
+        t.muted = Color::hex(0x24242b);
+        t.border = Color::hex(0x34343e);
+        t.border_strong = Color::hex(0x4c4c58);
+        t.with_accent(accent)
+    } else {
+        let mut t = Theme::light();
+        t.background = Color::hex(0xf3f4f6);
+        t.surface = Color::hex(0xffffff);
+        t.muted = Color::hex(0xe9ebef);
+        t.border = Color::hex(0xd9dbe1);
+        t.border_strong = Color::hex(0xb9bcc6);
+        t.with_accent(accent)
+    }
+}
+
 impl App for RsenvApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
         self.tasks.set_waker(app.waker());
@@ -731,10 +819,12 @@ impl App for RsenvApp {
             self.top_bar(ui, t);
             self.gate_banner(ui);
             match self.page {
-                Page::Home => self.home_page(ui),
+                Page::Env => self.env_page(ui),
+                Page::Path => self.path_page(ui),
                 Page::Groups => self.groups_page(ui),
                 Page::Config => self.config_page(ui),
             }
+            self.status_bar(ui, t);
         });
         self.gate_dialog(ui);
         self.home_dialogs(ui);
@@ -749,7 +839,13 @@ mod tests {
     use super::*;
 
     fn test_app(page: Page) -> RsenvApp {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
         let mut app = RsenvApp::new();
+        let path = std::env::temp_dir()
+            .join("rsenv-app-tests")
+            .join(format!("data-{}-{}.json", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        app.store = Store::at(path);
         app.gate = Gate::Done;
         app.page = page;
         let mut d = AppData::default();
@@ -774,7 +870,7 @@ mod tests {
 
     #[test]
     fn renders_all_pages() {
-        for page in [Page::Home, Page::Groups, Page::Config] {
+        for page in [Page::Env, Page::Path, Page::Groups, Page::Config] {
             let mut app = test_app(page);
             cpui::doctest::run(app);
             app = test_app(page);
@@ -789,11 +885,11 @@ mod tests {
     #[test]
     fn renders_dialogs() {
         // 变量编辑抽屉
-        let mut app = test_app(Page::Home);
+        let mut app = test_app(Page::Env);
         app.open_editor_for_test();
         cpui::doctest::run(app);
         // 全局路径检测
-        let mut app = test_app(Page::Home);
+        let mut app = test_app(Page::Path);
         app.snap.user.push(crate::core::registry::RegVar {
             name: "BAD_DIR".into(),
             value: r"C:\rsenv-not-exist-xyz".into(),

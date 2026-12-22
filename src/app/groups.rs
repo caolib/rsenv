@@ -57,16 +57,14 @@ impl RsenvApp {
         ui.scroll().fill().p(20).children(|ui| {
             ui.column().w_fill().gap(12).children(|ui| {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.heading("变量组");
-                    ui.spacer();
                     ui.text_input(&mut self.group_query)
                         .placeholder("搜索变量组")
                         .icon(IconName::Search)
                         .clearable()
                         .w(240);
+                    ui.spacer();
                     if ui
                         .button("添加变量组")
-                        .primary()
                         .icon(IconName::Plus)
                         .clicked()
                     {
@@ -78,7 +76,7 @@ impl RsenvApp {
                         .icon(IconName::Layers)
                         .description("将一组相关的环境变量保存为变量组，可在不同方案间快速切换")
                         .children(|ui| {
-                            if ui.button("立即创建").primary().icon(IconName::Plus).clicked() {
+                            if ui.button("立即创建").icon(IconName::Plus).clicked() {
                                 add = true;
                             }
                         });
@@ -135,13 +133,7 @@ impl RsenvApp {
                     if ui.button("编辑").icon(IconName::Edit).small().clicked() {
                         acts.push(GroupAct::EditGroup);
                     }
-                    if ui
-                        .button("删除")
-                        .icon(IconName::Trash)
-                        .small()
-                        .danger()
-                        .clicked()
-                    {
+                    if ui.button("删除").icon(IconName::Trash).small().clicked() {
                         acts.push(GroupAct::DeleteGroup);
                     }
                 });
@@ -190,7 +182,6 @@ impl RsenvApp {
                                         ui.spacer();
                                         if ui
                                             .button("应用")
-                                            .primary()
                                             .small()
                                             .icon(IconName::Check)
                                             .disabled(active)
@@ -208,7 +199,6 @@ impl RsenvApp {
                                             .button("删除")
                                             .small()
                                             .icon(IconName::Trash)
-                                            .danger()
                                             .clicked()
                                         {
                                             acts.push(GroupAct::DeleteScheme(s.id.clone()));

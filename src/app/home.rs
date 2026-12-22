@@ -84,34 +84,41 @@ enum AltAct {
 }
 
 impl RsenvApp {
-    pub(crate) fn home_page(&mut self, ui: &mut Ui<'_>) {
+    pub(crate) fn env_page(&mut self, ui: &mut Ui<'_>) {
+        self.variables_page(ui, false);
+    }
+
+    pub(crate) fn path_page(&mut self, ui: &mut Ui<'_>) {
+        self.variables_page(ui, true);
+    }
+
+    fn variables_page(&mut self, ui: &mut Ui<'_>, path: bool) {
         ui.scroll().fill().p(20).children(|ui| {
             ui.column().w_fill().gap(12).children(|ui| {
-                self.home_toolbar(ui);
+                self.home_toolbar(ui, !path);
                 if let Some(err) = self.snap_err.clone() {
                     ui.alert(&err).danger().title("读取环境变量失败").icon(IconName::Error);
                 }
                 let snap = self.snap.clone();
                 let data = self.data.clone();
-                self.path_panel(ui, &snap, Scope::System);
-                self.path_panel(ui, &snap, Scope::User);
-                self.normal_panel(ui, &snap, &data, Scope::System);
-                self.normal_panel(ui, &snap, &data, Scope::User);
+                if path {
+                    self.path_panel(ui, &snap, Scope::System);
+                    self.path_panel(ui, &snap, Scope::User);
+                } else {
+                    self.normal_panel(ui, &snap, &data, Scope::System);
+                    self.normal_panel(ui, &snap, &data, Scope::User);
+                }
             });
         });
     }
 
-    fn home_toolbar(&mut self, ui: &mut Ui<'_>) {
+    fn home_toolbar(&mut self, ui: &mut Ui<'_>, show_layout: bool) {
         let mut refresh = false;
         let mut check = false;
         let focus_search = ui.action(Cmd::Find);
         let new_var = ui.action(Cmd::NewVar);
         let refresh_key = ui.action(Cmd::Refresh);
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.column().min_w(100).children(|ui| {
-                ui.heading("环境变量");
-            });
-            ui.spacer();
             let search = ui
                 .text_input(&mut self.query)
                 .placeholder("搜索变量名或值")
@@ -122,20 +129,23 @@ impl RsenvApp {
             if focus_search {
                 ui.focus(&search);
             }
+            ui.spacer();
             if ui.button("刷新").icon(IconName::Refresh).clicked() {
                 refresh = true;
             }
             if ui.button("路径检测").icon(IconName::FileSearch).clicked() {
                 check = true;
             }
-            let mut lm = self.data.settings.layout_mode;
-            let changed = ui.segmented(&mut lm).small().children(|g| {
-                g.item(LayoutMode::Card, "卡片").icon(IconName::Modules);
-                g.item(LayoutMode::Table, "表格").icon(IconName::Table);
-            });
-            if changed {
-                self.data.settings.layout_mode = lm;
-                self.save_store();
+            if show_layout {
+                let mut lm = self.data.settings.layout_mode;
+                let changed = ui.segmented(&mut lm).small().children(|g| {
+                    g.item(LayoutMode::Card, "卡片").icon(IconName::Modules);
+                    g.item(LayoutMode::Table, "表格").icon(IconName::Table);
+                });
+                if changed {
+                    self.data.settings.layout_mode = lm;
+                    self.save_store();
+                }
             }
         });
         if refresh || refresh_key {

@@ -1,14 +1,12 @@
 {
   "hooks": {
-    "PostToolUse": [
+    "Stop": [
       {
-        "matcher": "Edit|Write",
         "hooks": [
           {
             "type": "command",
             "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/rsenv-reload.mjs\"",
-            "async": true,
-            "timeout": 75
+            "timeout": 30
           }
         ]
       }

@@ -51,6 +51,7 @@ fn main() {
         .size(1100, 720)
         .min_size(800, 500)
         .centered()
+        .decorations(false)
         .locale(Locale::zh_cn())
         .keymap(app::keymap());
     if let Some(f) = font_from_settings() {

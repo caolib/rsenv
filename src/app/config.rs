@@ -68,7 +68,6 @@ impl RsenvApp {
         self.sync_backups();
         ui.scroll().fill().p(20).children(|ui| {
             ui.column().w_fill().gap(12).children(|ui| {
-                ui.heading("配置");
                 self.interface_card(ui);
                 self.sensitive_card(ui);
                 self.export_card(ui);

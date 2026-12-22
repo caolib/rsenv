@@ -9,7 +9,7 @@ description: 启动、停止、热重载 rsenv。用户要求运行项目、刷�
 
 所有命令在仓库根目录执行，入口为 `.claude/skills/run-rsenv/driver.mjs`。需要 Node.js ≥ 18、Cargo 与可用的 Herdr Core。热重载依赖运行在 Herdr 终端中的 `scripts/dev.mjs`；`r` 通过 `target/rsenv-dev.trigger` 触发它重新编译并重启应用，编译失败不重启。
 
-代码修改后由 `.claude/settings.json` 的 PostToolUse hook 自动发送 `r`（仅 `.rs`、`.toml`、`Cargo.lock`、`build.rs`，不改 `docs/` 与 `.claude/`）；不冷启动、不重试。
+会话结束时由 `.claude/settings.json` 的 Stop hook 检查代码是否有变更（仅 `.rs`、`.toml`、`Cargo.lock`、`build.rs`，排除 `docs/` 与 `.claude/`），有变更才发送 `r`；不冷启动、不重试。
 
 ## 操作流程
 
