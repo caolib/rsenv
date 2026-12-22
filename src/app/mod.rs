@@ -714,6 +714,19 @@ impl RsenvApp {
     fn status_bar(&mut self, ui: &mut Ui<'_>, t: Theme) {
         let system = logic::merged_vars(&self.snap, &self.data, Scope::System).len();
         let user = logic::merged_vars(&self.snap, &self.data, Scope::User).len();
+        let path_counts = |scope: Scope| -> usize {
+            logic::merged_vars(&self.snap, &self.data, scope)
+                .into_iter()
+                .filter(|v| v.name.eq_ignore_ascii_case("path"))
+                .map(|v| {
+                    self.path_edits
+                        .get(&(v.scope, v.name.clone()))
+                        .map_or_else(|| crate::core::path_var::split_path_value(&v.value).len(), Vec::len)
+                })
+                .sum()
+        };
+        let sys_paths = path_counts(Scope::System);
+        let usr_paths = path_counts(Scope::User);
         ui.row()
             .w_fill()
             .h(26)
@@ -723,9 +736,7 @@ impl RsenvApp {
             .bg(t.muted)
             .border(1, t.border)
             .children(|ui| {
-                if self.is_admin {
-                    ui.badge("管理员").success().icon(IconName::ShieldCheck);
-                } else {
+                if !self.is_admin {
                     let r = ui.badge("非管理员").warning().icon(IconName::Shield).response();
                     ui.tooltip(&r, "当前为非管理员身份，修改系统变量时将弹出 UAC 授权窗口");
                 }
@@ -738,6 +749,28 @@ impl RsenvApp {
                     ))
                     .text_sm()
                     .muted();
+                }
+                if self.page == Page::Path {
+                    ui.text(format!(
+                        "共 {} 条路径（系统 {} · 用户 {}）",
+                        sys_paths + usr_paths,
+                        sys_paths,
+                        usr_paths
+                    ))
+                    .text_sm()
+                    .muted();
+                }
+                if self.page == Page::Groups && !self.data.groups.is_empty() {
+                    ui.text(format!("共 {} 个变量组", self.data.groups.len()))
+                        .text_sm()
+                        .muted();
+                }
+                if self.page == Page::Config {
+                    if let Some((_, list)) = &self.backups {
+                        if !list.is_empty() {
+                            ui.text(format!("共 {} 个备份", list.len())).text_sm().muted();
+                        }
+                    }
                 }
                 ui.spacer();
                 if self.page == Page::Env {

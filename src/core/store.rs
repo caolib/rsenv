@@ -32,6 +32,8 @@ pub struct UiState {
     pub panels: Vec<String>,
     pub first_use_done: bool,
     pub page_sizes: BTreeMap<String, u32>,
+    /// Path 变量卡片展开状态（key: `system:path` / `user:path`）
+    pub path_cards: BTreeMap<String, bool>,
     pub window: WindowState,
 }
 
@@ -71,6 +73,15 @@ impl AppData {
                             .collect()
                     })
                     .unwrap_or_default(),
+                path_cards: ui
+                    .and_then(|u| u.get("pathCards"))
+                    .and_then(Value::as_object)
+                    .map(|o| {
+                        o.iter()
+                            .filter_map(|(k, v)| Some((k.clone(), v.as_bool()?)))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 window: ui
                     .and_then(|u| u.get("window"))
                     .map(|w| WindowState {
@@ -96,6 +107,7 @@ impl AppData {
                 "panels": self.ui.panels,
                 "firstUseDone": self.ui.first_use_done,
                 "pageSizes": self.ui.page_sizes,
+                "pathCards": self.ui.path_cards,
                 "window": {
                     "x": self.ui.window.x,
                     "y": self.ui.window.y,
@@ -192,6 +204,7 @@ mod tests {
             active_scheme_id: None,
         });
         d.ui.page_sizes.insert("t".into(), 50);
+        d.ui.path_cards.insert("system:path".into(), false);
         d.ui.first_use_done = true;
         d.ui.window = WindowState {
             x: Some(120.0),

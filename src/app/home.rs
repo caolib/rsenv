@@ -122,6 +122,37 @@ impl RsenvApp {
         self.save_store();
     }
 
+    fn path_card_state_key(scope: Scope, name: &str) -> String {
+        let s = match scope {
+            Scope::System => "system",
+            Scope::User => "user",
+        };
+        format!("{s}:{}", name.to_ascii_lowercase())
+    }
+
+    fn path_card_open(&mut self, key: &(Scope, String)) -> bool {
+        if let Some(&v) = self.path_open.get(key) {
+            return v;
+        }
+        let state_key = Self::path_card_state_key(key.0, &key.1);
+        let v = self
+            .data
+            .ui
+            .path_cards
+            .get(&state_key)
+            .copied()
+            .unwrap_or_else(|| key.1.eq_ignore_ascii_case("path"));
+        self.path_open.insert(key.clone(), v);
+        v
+    }
+
+    fn set_path_card_open(&mut self, key: &(Scope, String), open: bool) {
+        self.path_open.insert(key.clone(), open);
+        let state_key = Self::path_card_state_key(key.0, &key.1);
+        self.data.ui.path_cards.insert(state_key, open);
+        self.save_store();
+    }
+
     pub(crate) fn run_global_check(&mut self) {
         let snap = &self.snap;
         let cache = &self.path_cache;
@@ -143,9 +174,40 @@ impl RsenvApp {
             .filter(|v| v.name.eq_ignore_ascii_case("path") && logic::matches(v, &q))
             .collect();
         let expanded = self.data.ui.panels.iter().any(|k| k == key);
+        let path_count: usize = vars
+            .iter()
+            .map(|v| {
+                self.path_edits
+                    .get(&(v.scope, v.name.clone()))
+                    .map_or_else(|| split_path_value(&v.value).len(), Vec::len)
+            })
+            .sum();
+        let single = vars.len() == 1;
+        let single_key = single.then(|| (scope, vars[0].name.clone()));
+        let single_disabled = single && vars[0].disabled;
+        let mut original = String::new();
+        let mut dirty = false;
+        if let Some(k) = &single_key {
+            original = vars[0].value.clone();
+            let items = self
+                .path_edits
+                .entry(k.clone())
+                .or_insert_with(|| split_path_value(&original));
+            if !logic::path_dirty(items, &original) {
+                let fresh = split_path_value(&original);
+                if *items != fresh {
+                    *items = fresh;
+                }
+            }
+            dirty = logic::path_dirty(items, &original);
+        }
         let t = ui.theme();
         let mut toggle = false;
         let mut add = false;
+        let mut save = false;
+        let mut cancel = false;
+        let mut diff = false;
+        let mut check = false;
         ui.column()
             .w_fill()
             .gap(8)
@@ -178,15 +240,34 @@ impl RsenvApp {
                             toggle = true;
                         }
                         ui.text(format!("{} Path 变量", scope.label())).font_semibold();
-                        ui.badge(format!("{} 项", vars.len()));
+                        ui.badge(format!("{path_count} 条路径"));
                         ui.spacer();
-                        if vars.len() != 1
-                            && ui.button("添加路径").icon(IconName::Plus).small().clicked()
-                        {
+                        if single && dirty {
+                            if ui
+                                .button("路径检测")
+                                .icon(IconName::FileSearch)
+                                .small()
+                                .clicked()
+                            {
+                                check = true;
+                            }
+                        }
+                        if ui.button("添加路径").icon(IconName::Plus).small().clicked() {
                             add = true;
                         }
+                        if single && dirty {
+                            if ui.button("差异").icon(IconName::FileDiff).small().clicked() {
+                                diff = true;
+                            }
+                            if ui.button("取消").icon(IconName::Undo).small().clicked() {
+                                cancel = true;
+                            }
+                            if ui.button("保存").icon(IconName::Save).primary().small().clicked() {
+                                save = true;
+                            }
+                        }
                     });
-                if (toggle || head.clicked()) && !add {
+                if (toggle || head.clicked()) && !(add || save || cancel || diff || check) {
                     self.toggle_panel(key);
                 }
                 let open_now = self.data.ui.panels.iter().any(|k| k == key) || !q.is_empty();
@@ -213,6 +294,21 @@ impl RsenvApp {
         if add {
             self.add_path_item(scope, &vars);
         }
+        if let Some(k) = &single_key {
+            let name = k.1.clone();
+            if save {
+                self.save_path_var(scope, &name);
+            }
+            if cancel {
+                self.path_edits.remove(k);
+            }
+            if diff {
+                self.open_path_diff(scope, &name, &original, single_disabled);
+            }
+            if check {
+                self.check_path_var(scope, &name);
+            }
+        }
     }
 
     fn add_path_item(&mut self, scope: Scope, vars: &[VarView]) {
@@ -230,7 +326,7 @@ impl RsenvApp {
             .entry(key.clone())
             .or_insert_with(|| split_path_value(&v.value));
         items.push(String::new());
-        self.path_open.insert(key, true);
+        self.set_path_card_open(&key, true);
     }
 
     fn path_var_block(&mut self, ui: &mut Ui<'_>, snap: &Snapshot, v: &VarView, flat: bool) {
@@ -255,61 +351,9 @@ impl RsenvApp {
             .get(&key)
             .is_some_and(|it| logic::path_dirty(it, &original));
         let len = self.path_edits.get(&key).map_or(0, Vec::len);
-        let open = *self
-            .path_open
-            .entry(key.clone())
-            .or_insert_with(|| v.name.eq_ignore_ascii_case("path"));
+        let open = self.path_card_open(&key);
         if flat {
-            let mut add = false;
-            let mut save = false;
-            let mut cancel = false;
-            let mut diff = false;
-            let mut check = false;
-            ui.column().w_fill().gap(6).children(|ui| {
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.spacer();
-                    if ui
-                        .button("路径检测")
-                        .icon(IconName::FileSearch)
-                        .small()
-                        .clicked()
-                    {
-                        check = true;
-                    }
-                    if ui.button("添加路径").icon(IconName::Plus).small().clicked() {
-                        add = true;
-                    }
-                    if dirty {
-                        if ui.button("差异").icon(IconName::FileDiff).small().clicked() {
-                            diff = true;
-                        }
-                        if ui.button("取消").icon(IconName::Undo).small().clicked() {
-                            cancel = true;
-                        }
-                        if ui.button("保存").icon(IconName::Save).primary().small().clicked() {
-                            save = true;
-                        }
-                    }
-                });
-                if add {
-                    if let Some(items) = self.path_edits.get_mut(&key) {
-                        items.push(String::new());
-                    }
-                }
-                self.path_var_body(ui, snap, &key);
-            });
-            if save {
-                self.save_path_var(scope, &v.name);
-            }
-            if cancel {
-                self.path_edits.remove(&key);
-            }
-            if diff {
-                self.open_path_diff(scope, &v.name, &original, v.disabled);
-            }
-            if check {
-                self.check_path_var(scope, &v.name);
-            }
+            self.path_var_body(ui, snap, &key);
             return;
         }
         let mut toggle_open = false;
@@ -357,7 +401,7 @@ impl RsenvApp {
                         } else {
                             ui.text(&v.name).font_semibold().mono();
                         }
-                        ui.badge(format!("{} 项", len));
+                        ui.badge(format!("{} 条路径", len));
                         if v.disabled {
                             ui.badge("已禁用").warning();
                         }
@@ -389,8 +433,8 @@ impl RsenvApp {
                         }
                     });
                 if (toggle_open || head.clicked()) && !(add || save || cancel || diff || check) {
-                    let cur = *self.path_open.get(&key).unwrap_or(&false);
-                    self.path_open.insert(key.clone(), !cur);
+                    let cur = self.path_card_open(&key);
+                    self.set_path_card_open(&key, !cur);
                 }
                 if add {
                     let items = self
@@ -398,9 +442,9 @@ impl RsenvApp {
                         .entry(key.clone())
                         .or_insert_with(|| split_path_value(&original));
                     items.push(String::new());
-                    self.path_open.insert(key.clone(), true);
+                    self.set_path_card_open(&key, true);
                 }
-                let open_now = *self.path_open.get(&key).unwrap_or(&false);
+                let open_now = self.path_card_open(&key);
                 ui.reveal(("pv", scope, &v.name), open_now)
                     .children(|ui, _shown| {
                         self.path_var_body(ui, snap, &key);
