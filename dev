@@ -1,2 +1,2 @@
 #!/usr/bin/env bash
-exec python "$(dirname "$0")/scripts/dev.py" "$@"
+exec node "$(dirname "$0")/scripts/dev.mjs" "$@"
