@@ -558,6 +558,12 @@ impl RsenvApp {
 
     fn top_bar(&mut self, ui: &mut Ui<'_>, t: Theme) {
         let maximized = ui.window_maximized();
+        let focus_search = ui.action(Cmd::Find);
+        let refresh_key = ui.action(Cmd::Refresh);
+        let new_var = ui.action(Cmd::NewVar);
+        let mut refresh = false;
+        let mut check = false;
+        let mut add_group = false;
         let mut minimize = false;
         let mut toggle_maximize = false;
         let mut close = false;
@@ -582,6 +588,42 @@ impl RsenvApp {
                     self.page = page;
                 }
                 ui.spacer();
+                match self.page {
+                    Page::Env | Page::Path => {
+                        let search = ui
+                            .text_input(&mut self.query)
+                            .placeholder("搜索变量名或值")
+                            .icon(IconName::Search)
+                            .clearable()
+                            .w(240)
+                            .response();
+                        if focus_search {
+                            ui.focus(&search);
+                        }
+                        if ui.button("刷新").icon(IconName::Refresh).clicked() {
+                            refresh = true;
+                        }
+                        if ui.button("路径检测").icon(IconName::FileSearch).clicked() {
+                            check = true;
+                        }
+                    }
+                    Page::Groups => {
+                        let search = ui
+                            .text_input(&mut self.group_query)
+                            .placeholder("搜索变量组")
+                            .icon(IconName::Search)
+                            .clearable()
+                            .w(240)
+                            .response();
+                        if focus_search {
+                            ui.focus(&search);
+                        }
+                        if ui.button("添加变量组").icon(IconName::Plus).clicked() {
+                            add_group = true;
+                        }
+                    }
+                    Page::Config => {}
+                }
                 if ui
                     .button("")
                     .icon(IconName::Minus)
@@ -624,6 +666,18 @@ impl RsenvApp {
                     close = true;
                 }
             });
+        if refresh || (refresh_key && matches!(self.page, Page::Env | Page::Path)) {
+            self.refresh();
+        }
+        if check {
+            self.run_global_check();
+        }
+        if new_var && matches!(self.page, Page::Env | Page::Path) && self.gate == Gate::Done {
+            self.open_new_editor(Scope::User);
+        }
+        if add_group {
+            self.open_new_group();
+        }
         if minimize {
             ui.minimize_window();
         }
@@ -636,6 +690,8 @@ impl RsenvApp {
     }
 
     fn status_bar(&mut self, ui: &mut Ui<'_>, t: Theme) {
+        let system = logic::merged_vars(&self.snap, &self.data, Scope::System).len();
+        let user = logic::merged_vars(&self.snap, &self.data, Scope::User).len();
         ui.row()
             .w_fill()
             .h(26)
@@ -651,7 +707,28 @@ impl RsenvApp {
                     let r = ui.badge("非管理员").warning().icon(IconName::Shield).response();
                     ui.tooltip(&r, "当前为非管理员身份，修改系统变量时将弹出 UAC 授权窗口");
                 }
+                if self.page == Page::Env {
+                    ui.text(format!(
+                        "共 {} 项（系统 {} · 用户 {}）",
+                        system + user,
+                        system,
+                        user
+                    ))
+                    .text_sm()
+                    .muted();
+                }
                 ui.spacer();
+                if self.page == Page::Env {
+                    let mut lm = self.data.settings.layout_mode;
+                    let changed = ui.segmented(&mut lm).small().children(|g| {
+                        g.item(crate::core::model::LayoutMode::Card, "卡片").icon(IconName::Modules);
+                        g.item(crate::core::model::LayoutMode::Table, "表格").icon(IconName::Table);
+                    });
+                    if changed {
+                        self.data.settings.layout_mode = lm;
+                        self.save_store();
+                    }
+                }
                 ui.text(format!("v{}", env!("CARGO_PKG_VERSION")))
                     .text_sm()
                     .muted();

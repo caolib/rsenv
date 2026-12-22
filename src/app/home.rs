@@ -7,7 +7,7 @@ use cpui::{IconName, Side, TableColumn, Ui};
 
 use crate::app::logic::{self, CheckItem, GlobalCheck, PathCache, VarView, join_path_items};
 use crate::app::ops::{Change, Effect};
-use crate::app::{Cmd, Gate, RsenvApp, ToastTone};
+use crate::app::{Cmd, RsenvApp, ToastTone};
 use crate::core::diff::{PathDiffRow, PathStatus, diff_paths};
 use crate::core::env::Snapshot;
 use crate::core::model::{AltValue, DisabledVar, EnvOp, LayoutMode, Scope, now_ms};
@@ -95,7 +95,6 @@ impl RsenvApp {
     fn variables_page(&mut self, ui: &mut Ui<'_>, path: bool) {
         ui.scroll().fill().p(20).children(|ui| {
             ui.column().w_fill().gap(12).children(|ui| {
-                self.home_toolbar(ui, !path);
                 if let Some(err) = self.snap_err.clone() {
                     ui.alert(&err).danger().title("读取环境变量失败").icon(IconName::Error);
                 }
@@ -110,53 +109,6 @@ impl RsenvApp {
                 }
             });
         });
-    }
-
-    fn home_toolbar(&mut self, ui: &mut Ui<'_>, show_layout: bool) {
-        let mut refresh = false;
-        let mut check = false;
-        let focus_search = ui.action(Cmd::Find);
-        let new_var = ui.action(Cmd::NewVar);
-        let refresh_key = ui.action(Cmd::Refresh);
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
-            let search = ui
-                .text_input(&mut self.query)
-                .placeholder("搜索变量名或值")
-                .icon(IconName::Search)
-                .clearable()
-                .w(240)
-                .response();
-            if focus_search {
-                ui.focus(&search);
-            }
-            ui.spacer();
-            if ui.button("刷新").icon(IconName::Refresh).clicked() {
-                refresh = true;
-            }
-            if ui.button("路径检测").icon(IconName::FileSearch).clicked() {
-                check = true;
-            }
-            if show_layout {
-                let mut lm = self.data.settings.layout_mode;
-                let changed = ui.segmented(&mut lm).small().children(|g| {
-                    g.item(LayoutMode::Card, "卡片").icon(IconName::Modules);
-                    g.item(LayoutMode::Table, "表格").icon(IconName::Table);
-                });
-                if changed {
-                    self.data.settings.layout_mode = lm;
-                    self.save_store();
-                }
-            }
-        });
-        if refresh || refresh_key {
-            self.refresh();
-        }
-        if check {
-            self.run_global_check();
-        }
-        if new_var && self.gate == Gate::Done {
-            self.open_new_editor(Scope::User);
-        }
     }
 
     pub fn toggle_panel(&mut self, key: &str) {

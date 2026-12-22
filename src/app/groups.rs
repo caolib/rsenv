@@ -56,21 +56,6 @@ impl RsenvApp {
         let mut clear = false;
         ui.scroll().fill().p(20).children(|ui| {
             ui.column().w_fill().gap(12).children(|ui| {
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text_input(&mut self.group_query)
-                        .placeholder("搜索变量组")
-                        .icon(IconName::Search)
-                        .clearable()
-                        .w(240);
-                    ui.spacer();
-                    if ui
-                        .button("添加变量组")
-                        .icon(IconName::Plus)
-                        .clicked()
-                    {
-                        add = true;
-                    }
-                });
                 if groups.is_empty() {
                     ui.empty("暂无变量组")
                         .icon(IconName::Layers)
@@ -283,7 +268,7 @@ impl RsenvApp {
         self.submit(change);
     }
 
-    fn open_new_group(&mut self) {
+    pub(crate) fn open_new_group(&mut self) {
         self.group_draft = Some(GroupDraft {
             id: None,
             name: String::new(),
