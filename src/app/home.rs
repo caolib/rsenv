@@ -7,7 +7,7 @@ use cpui::{IconName, Side, TableColumn, Ui};
 
 use crate::app::logic::{self, CheckItem, GlobalCheck, PathCache, VarView, join_path_items};
 use crate::app::ops::{Change, Effect};
-use crate::app::{RsenvApp, ToastTone};
+use crate::app::{Cmd, Gate, RsenvApp, ToastTone};
 use crate::core::diff::{PathDiffRow, PathStatus, diff_paths};
 use crate::core::env::Snapshot;
 use crate::core::model::{AltValue, DisabledVar, EnvOp, LayoutMode, Scope, now_ms};
@@ -104,16 +104,24 @@ impl RsenvApp {
     fn home_toolbar(&mut self, ui: &mut Ui<'_>) {
         let mut refresh = false;
         let mut check = false;
+        let focus_search = ui.action(Cmd::Find);
+        let new_var = ui.action(Cmd::NewVar);
+        let refresh_key = ui.action(Cmd::Refresh);
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             ui.column().min_w(100).children(|ui| {
                 ui.heading("环境变量");
             });
             ui.spacer();
-            ui.text_input(&mut self.query)
+            let search = ui
+                .text_input(&mut self.query)
                 .placeholder("搜索变量名或值")
                 .icon(IconName::Search)
                 .clearable()
-                .w(240);
+                .w(240)
+                .response();
+            if focus_search {
+                ui.focus(&search);
+            }
             if ui.button("刷新").icon(IconName::Refresh).clicked() {
                 refresh = true;
             }
@@ -130,11 +138,14 @@ impl RsenvApp {
                 self.save_store();
             }
         });
-        if refresh {
+        if refresh || refresh_key {
             self.refresh();
         }
         if check {
             self.run_global_check();
+        }
+        if new_var && self.gate == Gate::Done {
+            self.open_new_editor(Scope::User);
         }
     }
 
@@ -1247,6 +1258,9 @@ impl RsenvApp {
                 save = true;
             }
         });
+        if ui.action(Cmd::Save) && !busy {
+            save = true;
+        }
         if cancel {
             ui.close_dialog("var-editor");
             return;

@@ -6,7 +6,7 @@ use cpui::{IconName, Side, Ui};
 
 use crate::app::logic;
 use crate::app::ops::{Change, Effect};
-use crate::app::{RsenvApp, ToastTone};
+use crate::app::{Cmd, RsenvApp, ToastTone};
 use crate::core::model::{EnvOp, Group, Scheme, Scope, new_id};
 
 #[derive(Clone, Debug)]
@@ -461,6 +461,9 @@ impl RsenvApp {
                 save = true;
             }
         });
+        if ui.action(Cmd::Save) && !busy {
+            save = true;
+        }
         if cancel {
             ui.close_dialog("group-sheet");
             return;
@@ -591,6 +594,9 @@ impl RsenvApp {
                 save = true;
             }
         });
+        if ui.action(Cmd::Save) && !busy {
+            save = true;
+        }
         if cancel {
             ui.close_dialog("scheme-sheet");
             return;

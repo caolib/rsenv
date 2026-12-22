@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::app::diff_view;
 use crate::app::ops::{BackupKind, Change, Effect, PreBackup};
-use crate::app::{RsenvApp, ToastTone, fmt_size};
+use crate::app::{Cmd, RsenvApp, ToastTone, fmt_size};
 use crate::core::backup::{self, BackupInfo, ImportMode};
 use crate::core::diff::{self, DiffRow};
 use crate::core::model::{
@@ -640,6 +640,9 @@ impl RsenvApp {
                         confirm = true;
                     }
                 });
+                if ui.action(Cmd::Save) && !busy {
+                    confirm = true;
+                }
             });
         let open_after = self.pending_open("import") || ui.is_dialog_open("import");
         let dismissed = ui.dialog_dismissed("import");

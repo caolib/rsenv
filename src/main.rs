@@ -32,16 +32,27 @@ fn font_from_settings() -> Option<FontSpec> {
     None
 }
 
+/// 设置进程级 AppUserModelID，让任务栏正确分组并显示应用标识。
+fn set_app_user_model_id() {
+    use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    let id: Vec<u16> = "caolib.rsenv\0".encode_utf16().collect();
+    unsafe {
+        SetCurrentProcessExplicitAppUserModelID(id.as_ptr());
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(core::elevation::HELPER_FLAG) {
         std::process::exit(core::elevation::helper_main(&args[2..]));
     }
+    set_app_user_model_id();
     let mut opts = Options::new("rsenv")
         .size(1100, 720)
         .min_size(800, 500)
         .centered()
-        .locale(Locale::zh_cn());
+        .locale(Locale::zh_cn())
+        .keymap(app::keymap());
     if let Some(f) = font_from_settings() {
         opts = opts.font(f);
     }

@@ -26,6 +26,29 @@ use home::{GlobalCheckState, PathCheckState, PathDiffState, VarEditor};
 use logic::PathCache;
 use ops::{BackupKind, Change, Effect, TaskDone, Tasks};
 
+cpui::actions! {
+    /// 应用快捷键命令。
+    pub enum Cmd {
+        /// 聚焦搜索框
+        Find = "find",
+        /// 刷新环境变量
+        Refresh = "refresh",
+        /// 新建变量
+        NewVar = "new-var",
+        /// 保存当前抽屉
+        Save = "save",
+    }
+}
+
+/// 默认快捷键映射。
+pub fn keymap() -> cpui::Keymap {
+    cpui::Keymap::new()
+        .bind("mod-f", Cmd::Find)
+        .bind("f5", Cmd::Refresh)
+        .bind("mod-n", Cmd::NewVar)
+        .bind("mod-s", Cmd::Save)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Home,
