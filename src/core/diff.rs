@@ -169,6 +169,11 @@ pub fn diff_lines(old: &str, new: &str) -> LineDiff {
     d
 }
 
+/// 按行比较新旧路径列表，供双栏 diff 视图复用。
+pub fn diff_path_items(old: &[String], new: &[String]) -> LineDiff {
+    diff_lines(&old.join("\n"), &new.join("\n"))
+}
+
 pub fn diff_json(old: &Value, new: &Value) -> LineDiff {
     diff_lines(&canonical_pretty(old), &canonical_pretty(new))
 }
@@ -238,6 +243,13 @@ mod tests {
         assert_eq!(rows[0].folded, 8);
         assert_eq!(rows.iter().filter(|r| r.kind == RowKind::Modify).count(), 1);
         assert_eq!(rows.last().unwrap().kind, RowKind::Fold);
+    }
+
+    #[test]
+    fn path_items_line_diff() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let d = diff_path_items(&s(&["A", "b"]), &s(&["A", "c", "d"]));
+        assert_eq!((d.added, d.removed), (2, 1));
     }
 
     #[test]

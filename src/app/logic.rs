@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use crate::core::env::Snapshot;
 use crate::core::model::{AltValue, DisabledVar, EnvOp, MAX_ALTERNATIVES, Scope, now_ms};
 use crate::core::path_var::{
-    PathKind, clean_path, is_checkable_windows_path, is_path_list_var, is_url, path_kind,
-    split_path_value,
+    PathKind, clean_path, dedupe_key, is_checkable_windows_path, is_path_list_var, is_url,
+    path_kind, split_path_value,
 };
 use crate::core::store::AppData;
 
@@ -194,21 +194,26 @@ pub struct GlobalCheck {
     pub total: usize,
     pub exist: usize,
     pub missing: Vec<Candidate>,
+    /// 同一变量内重复出现的路径（写作差异经展开与规范化后视为相同）
+    pub duplicates: Vec<Candidate>,
 }
 
 /// 检测两个作用域中可确定判定的 Windows 绝对路径（不含禁用变量）。
 /// - 跳过相对路径、POSIX 路径、连接串、含未展开 `%VAR%` 的值，避免误报；
-/// - 整变量删除（`CheckItem::Var`）默认不勾选，防止误删整个环境变量。
+/// - 整变量删除（`CheckItem::Var`）默认不勾选，防止误删整个环境变量；
+/// - 重复路径只保留首次出现，标记后续重复项（缺失项统一归入 `missing`）。
 pub fn global_check(snap: &Snapshot, kind: impl Fn(&str) -> PathKind) -> GlobalCheck {
     let mut out = GlobalCheck::default();
     for scope in Scope::ALL {
         for v in snap.vars(scope) {
             if is_path_list_var(&v.name, &v.value) {
+                let mut seen = std::collections::HashSet::new();
                 for (index, item) in split_path_value(&v.value).into_iter().enumerate() {
                     let expanded = PathCache::expand_for(snap, scope, &item);
                     if !is_checkable_windows_path(&expanded) {
                         continue;
                     }
+                    let repeated = !seen.insert(dedupe_key(&expanded));
                     out.total += 1;
                     if kind(&expanded) == PathKind::Missing {
                         out.missing.push(Candidate {
@@ -218,6 +223,13 @@ pub fn global_check(snap: &Snapshot, kind: impl Fn(&str) -> PathKind) -> GlobalC
                         });
                     } else {
                         out.exist += 1;
+                        if repeated {
+                            out.duplicates.push(Candidate {
+                                scope,
+                                item: CheckItem::PathItem { name: v.name.clone(), index, item },
+                                selected: true,
+                            });
+                        }
                     }
                 }
             } else if !is_url(&v.value) {
@@ -568,6 +580,37 @@ mod tests {
         assert_eq!(r.system, vec![EnvOp::set("Path", r"C:\ok;C:\gone")]);
         assert_eq!(r.user, vec![EnvOp::delete("HOME_DIR")]);
         assert_eq!((r.vars, r.items, r.skipped.clone()), (1, 2, vec!["ONLY".to_string()]));
+    }
+
+    #[test]
+    fn global_check_duplicates() {
+        let rv = |n: &str, v: &str| RegVar { name: n.into(), value: v.into(), expand: false };
+        let snap = Snapshot {
+            system: vec![
+                rv("SYS", r"C:\Windows"),
+                rv(
+                    "Path",
+                    r"C:\ok;c:/OK/;%SYS%\bin;C:\Windows\bin;C:\gone;C:\gone",
+                ),
+            ],
+            ..Default::default()
+        };
+        let kind = |s: &str| if s.contains("gone") { PathKind::Missing } else { PathKind::Dir };
+        let c = global_check(&snap, kind);
+        let dup_idx: Vec<usize> = c
+            .duplicates
+            .iter()
+            .map(|x| match &x.item {
+                CheckItem::PathItem { index, .. } => *index,
+                _ => unreachable!(),
+            })
+            .collect();
+        // index 1 与 index 0 仅大小写/斜杠不同；index 3 与 index 2 变量展开后相同
+        assert_eq!(dup_idx, vec![1, 3]);
+        // 两个 C:\gone 归入缺失项，不重复算作重复项
+        assert_eq!(c.missing.len(), 2);
+        // Path 中 4 条存在 + 普通变量 SYS 本身 1 条
+        assert_eq!(c.exist, 5);
     }
 
     #[test]

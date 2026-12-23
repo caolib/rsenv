@@ -156,6 +156,34 @@ pub fn clean_path(s: &str) -> &str {
     t.trim_matches('"')
 }
 
+/// 判重用的规范化键（输入应为已展开变量的路径）：清理引号/file: 前缀，统一斜杠，
+/// 合并重复分隔符，去掉末尾斜杠（保留盘符根如 `C:\` 与 UNC 前缀），忽略大小写。
+pub fn dedupe_key(expanded: &str) -> String {
+    let s = clean_path(expanded).replace('/', "\\");
+    let unc = s.starts_with("\\\\");
+    let (prefix, rest) = if unc { ("\\\\", &s[2..]) } else { ("", s.as_str()) };
+    let mut out = String::with_capacity(s.len());
+    out.push_str(prefix);
+    let mut prev_sep = false;
+    for c in rest.chars() {
+        if c == '\\' {
+            if !prev_sep {
+                out.push(c);
+            }
+            prev_sep = true;
+        } else {
+            out.push(c);
+            prev_sep = false;
+        }
+    }
+    let drive_root = out.len() == 3 && out.as_bytes()[1] == b':' && out.ends_with('\\');
+    let min_len = if unc { 2 } else { 1 };
+    while out.len() > min_len && out.ends_with('\\') && !drive_root {
+        out.pop();
+    }
+    out.to_lowercase()
+}
+
 /// 路径状态：不存在 / 文件 / 目录。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathKind {
@@ -268,6 +296,17 @@ mod tests {
         assert_eq!(expand_with(r"%NOPE%\bin", f), r"%NOPE%\bin");
         assert_eq!(expand_with("100%", f), "100%");
         assert_eq!(expand_with("a%%b", f), "a%%b", "与 ExpandEnvironmentStrings 一致，原样保留");
+    }
+
+    #[test]
+    fn dedupe_key_normalizes() {
+        assert_eq!(dedupe_key(r"C:\Program Files\"), dedupe_key("c:/program files"));
+        assert_eq!(dedupe_key(r#""C:\Tools""#), dedupe_key(r"file:C:\tools"));
+        assert_eq!(dedupe_key(r"C:\\a\\\b"), dedupe_key(r"C:\a\b"));
+        assert_ne!(dedupe_key(r"C:\"), dedupe_key("C:"));
+        assert_eq!(dedupe_key(r"C:\"), "c:\\");
+        assert_eq!(dedupe_key(r"\\server\share\"), r"\\server\share");
+        assert_ne!(dedupe_key(r"\\server\share"), dedupe_key(r"\server\share"));
     }
 
     #[test]

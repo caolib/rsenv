@@ -25,7 +25,7 @@ use crate::platform;
 
 use config::{BackupDiffState, PendingImport};
 use groups::{GroupDraft, SchemeDraft};
-use home::{GlobalCheckState, OverwriteKind, PathCheckState, PathDiffState, VarEditor};
+use home::{GlobalCheckState, OverwriteKind, PathDiffState, VarEditor};
 use logic::{PathCache, SearchHit};
 use ops::{BackupKind, Change, Effect, TaskDone, Tasks};
 use update::UpdatePhase;
@@ -126,7 +126,6 @@ pub struct RsenvApp {
     pub pending_overwrite: Option<OverwriteKind>,
     /// 待用户确认的外部 Path 变更冲突：(scope, name, disabled, value)
     pub pending_path_conflict: Option<(Scope, String, bool, String)>,
-    pub path_check: Option<PathCheckState>,
     pub path_diff: Option<PathDiffState>,
     pub global_check: Option<GlobalCheckState>,
 
@@ -215,7 +214,6 @@ impl RsenvApp {
             pending_delete: None,
             pending_overwrite: None,
             pending_path_conflict: None,
-            path_check: None,
             path_diff: None,
             global_check: None,
             group_query: String::new(),

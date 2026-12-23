@@ -9,11 +9,12 @@ use crate::app::highlight;
 use crate::app::logic::{self, CheckItem, GlobalCheck, PathCache, VarView, join_path_items};
 use crate::app::ops::{Change, Effect};
 use crate::app::{Cmd, RsenvApp, ToastTone};
-use crate::core::diff::{PathDiffRow, PathStatus, diff_paths};
+use crate::core::diff::{DiffRow, diff_path_items};
 use crate::core::env::Snapshot;
 use crate::core::model::{AltValue, EnvOp, LayoutMode, Scope};
 use crate::core::path_var::{
-    PathKind, is_checkable_windows_path, is_path_like, is_path_list_var, is_url, split_path_value,
+    PathKind, clean_path, dedupe_key, is_path_like, is_path_list_var,
+    is_url, split_path_value,
 };
 use crate::core::registry::{validate_name, validate_value};
 use crate::core::store::AppData;
@@ -42,25 +43,12 @@ pub struct VarEditor {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug)]
-pub struct MissingItem {
-    pub index: usize,
-    pub path: String,
-    pub selected: bool,
-}
-
-pub struct PathCheckState {
-    pub scope: Scope,
-    pub name: String,
-    pub dup_removed: usize,
-    pub missing: Vec<MissingItem>,
-}
-
 pub struct PathDiffState {
     pub scope: Scope,
     pub name: String,
     pub disabled: bool,
-    pub rows: Vec<PathDiffRow>,
+    pub diff_rows: Vec<DiffRow>,
+    pub expanded: HashSet<usize>,
     pub new_items: Vec<String>,
     pub added: usize,
     pub removed: usize,
@@ -173,7 +161,6 @@ impl RsenvApp {
         let cache = &self.path_cache;
         let check = logic::global_check(snap, |expanded| cache.kind_expanded(expanded));
         self.global_check = Some(GlobalCheckState { check });
-        self.pending_effects.push(Effect::OpenDialog("global-check"));
     }
 
     // ------------------------------------------------------------ Path 面板
@@ -224,7 +211,6 @@ impl RsenvApp {
         let mut save = false;
         let mut cancel = false;
         let mut diff = false;
-        let mut check = false;
         ui.column()
             .w_fill()
             .gap(8)
@@ -264,16 +250,6 @@ impl RsenvApp {
                             .font_semibold();
                         ui.badge(crate::t!("home-path-count", count = path_count));
                         ui.spacer();
-                        if single && dirty {
-                            if ui
-                                .button(crate::t!("home-check-paths"))
-                                .icon(IconName::FileSearch)
-                                .small()
-                                .clicked()
-                            {
-                                check = true;
-                            }
-                        }
                         if ui
                             .button(crate::t!("home-add-path"))
                             .icon(IconName::Plus)
@@ -310,7 +286,7 @@ impl RsenvApp {
                             }
                         }
                     });
-                if (toggle || head.clicked()) && !(add || save || cancel || diff || check) {
+                if (toggle || head.clicked()) && !(add || save || cancel || diff) {
                     self.toggle_panel(key);
                 }
                 let open_now = self.data.ui.panels.iter().any(|k| k == key) || !q.is_empty();
@@ -348,9 +324,6 @@ impl RsenvApp {
             }
             if diff {
                 self.open_path_diff(scope, &name, &original, single_disabled);
-            }
-            if check {
-                self.check_path_var(scope, &name);
             }
         }
     }
@@ -411,7 +384,6 @@ impl RsenvApp {
         let mut save = false;
         let mut cancel = false;
         let mut diff = false;
-        let mut check = false;
         let base = ui.column().w_fill().gap(6);
         let block = if flat {
             base
@@ -470,14 +442,6 @@ impl RsenvApp {
                         }
                         ui.spacer();
                         if ui
-                            .button(crate::t!("home-check-paths"))
-                            .icon(IconName::FileSearch)
-                            .small()
-                            .clicked()
-                        {
-                            check = true;
-                        }
-                        if ui
                             .button(crate::t!("home-add-path"))
                             .icon(IconName::Plus)
                             .small()
@@ -513,7 +477,7 @@ impl RsenvApp {
                             }
                         }
                     });
-                if (toggle_open || head.clicked()) && !(add || save || cancel || diff || check) {
+                if (toggle_open || head.clicked()) && !(add || save || cancel || diff) {
                     let cur = self.path_card_open(&key);
                     self.set_path_card_open(&key, !cur);
                 }
@@ -541,9 +505,6 @@ impl RsenvApp {
         if diff {
             self.open_path_diff(scope, &v.name, &original, v.disabled);
         }
-        if check {
-            self.check_path_var(scope, &v.name);
-        }
     }
 
     fn path_var_body(&mut self, ui: &mut Ui<'_>, snap: &Snapshot, key: &(Scope, String)) {
@@ -569,6 +530,19 @@ impl RsenvApp {
             let hit = logic::SearchHit::PathItem { scope: key.0, name: key.1.clone(), index: row };
             self.take_pending_scroll(&hit).then_some(row)
         });
+        let dup_flags: Vec<bool> = self.path_edits.get(key).map_or_else(Vec::new, |items| {
+            let mut seen = HashSet::new();
+            items
+                .iter()
+                .map(|it| {
+                    let raw = clean_path(it);
+                    if raw.is_empty() {
+                        return false;
+                    }
+                    !seen.insert(dedupe_key(&snap.expand_for(key.0, raw)))
+                })
+                .collect()
+        });
         if let Some(items) = self.path_edits.get_mut(key) {
             let cache = &self.path_cache;
             let list = ui
@@ -578,9 +552,12 @@ impl RsenvApp {
                 .bordered()
                 .rounded_md()
                 .show(|ui, i| {
+                    let dup = dup_flags.get(i).copied().unwrap_or(false);
                     let row = ui.row().w_fill().h_fill().gap(6).px(8).items_center();
                     let row = if active_row == Some(i) {
                         row.bg(t.accent.alpha(0.10)).rounded(t.radius)
+                    } else if dup {
+                        row.bg(t.warning.alpha(0.12)).rounded(t.radius)
                     } else {
                         row
                     };
@@ -598,6 +575,12 @@ impl RsenvApp {
                             PathKind::File | PathKind::Dir => {
                                 ui.icon(IconName::Success).size(16).text_color(t.success);
                             }
+                        }
+                        if dup {
+                            ui.icon(IconName::Warning)
+                                .size(16)
+                                .text_color(t.warning)
+                                .tooltip(crate::t!("home-path-duplicate"));
                         }
                         let ranges = logic::highlight_ranges(&items[i], &query);
                         let mut input = ui
@@ -685,67 +668,6 @@ impl RsenvApp {
         }
     }
 
-    fn check_path_var(&mut self, scope: Scope, name: &str) {
-        let key = (scope, name.to_string());
-        let dup: usize;
-        let missing: Vec<MissingItem>;
-        {
-            let Some(items) = self.path_edits.get_mut(&key) else {
-                return;
-            };
-            let mut seen = HashSet::new();
-            let mut deduped = Vec::with_capacity(items.len());
-            let mut removed = 0usize;
-            for it in items.iter() {
-                let norm = it.trim().to_lowercase();
-                if norm.is_empty() {
-                    deduped.push(it.clone());
-                } else if seen.insert(norm) {
-                    deduped.push(it.trim().to_string());
-                } else {
-                    removed += 1;
-                }
-            }
-            dup = removed;
-            *items = deduped;
-            let snap = &self.snap;
-            let cache = &self.path_cache;
-            missing = items
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| {
-                    let expanded = PathCache::expand_for(snap, scope, s);
-                    is_checkable_windows_path(&expanded)
-                        && cache.kind_expanded(&expanded) == PathKind::Missing
-                })
-                .map(|(i, s)| MissingItem {
-                    index: i,
-                    path: s.clone(),
-                    selected: true,
-                })
-                .collect();
-        }
-        if missing.is_empty() {
-            if dup > 0 {
-                self.toast(
-                    ToastTone::Success,
-                    crate::t!("home-check-with-dup", dup = dup),
-                    None,
-                );
-            } else {
-                self.toast(ToastTone::Success, crate::t!("home-check-clean"), None);
-            }
-        } else {
-            self.path_check = Some(PathCheckState {
-                scope,
-                name: name.to_string(),
-                dup_removed: dup,
-                missing,
-            });
-            self.pending_effects.push(Effect::OpenDialog("path-check"));
-        }
-    }
-
     fn open_path_diff(&mut self, scope: Scope, name: &str, original: &str, disabled: bool) {
         let key = (scope, name.to_string());
         let Some(items) = self.path_edits.get(&key) else {
@@ -757,19 +679,17 @@ impl RsenvApp {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        let rows = diff_paths(&old_items, &new_items);
-        let added = rows.iter().filter(|r| r.status == PathStatus::Added).count();
-        let removed = rows.iter().filter(|r| r.status == PathStatus::Removed).count();
+        let d = diff_path_items(&old_items, &new_items);
         self.path_diff = Some(PathDiffState {
             scope,
             name: name.to_string(),
             disabled,
-            rows,
+            diff_rows: d.rows,
+            expanded: HashSet::new(),
             new_items,
-            added,
-            removed,
+            added: d.added,
+            removed: d.removed,
         });
-        self.pending_effects.push(Effect::OpenDialog("path-diff"));
     }
 
     fn save_path_var(&mut self, scope: Scope, name: &str) {
@@ -1788,151 +1708,51 @@ impl RsenvApp {
             }
         }
 
-        self.path_check_sheet(ui);
         self.path_diff_sheet(ui);
         self.global_check_sheet(ui);
     }
 
-    fn path_check_sheet(&mut self, ui: &mut Ui<'_>) {
-        let Some(mut st) = self.path_check.take() else {
-            return;
-        };
-        let t = ui.theme();
-        let mut confirm = false;
-        let mut cancel = false;
-        ui.dialog("path-check")
-            .title(crate::t!("home-check-result"))
-            .children(|ui| {
-                ui.text(crate::t!("home-var-label", name = &st.name))
-                    .font_semibold();
-                if st.dup_removed > 0 {
-                    ui.text(crate::t!("home-dup-removed", count = st.dup_removed))
-                        .text_color(t.accent);
-                }
-                ui.text(crate::t!("home-missing-found", count = st.missing.len()))
-                    .font_semibold()
-                    .text_color(t.danger);
-                let total = st.missing.len();
-                let sel = st.missing.iter().filter(|m| m.selected).count();
-                let mut all = sel == total && total > 0;
-                let was_all = all;
-                ui.checkbox(
-                    &mut all,
-                    crate::t!("home-select-all", selected = sel, total = total),
-                )
-                .indeterminate(sel > 0 && sel < total);
-                if all != was_all {
-                    for m in &mut st.missing {
-                        m.selected = all;
-                    }
-                }
-                ui.scroll().w_fill().h(200.0).bordered().rounded(t.radius).p(8).children(|ui| {
-                    ui.column().w_fill().gap(6).children(|ui| {
-                        for m in &mut st.missing {
-                            ui.checkbox(&mut m.selected, &m.path);
-                        }
-                    });
-                });
-                ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                    if ui.button(crate::t!("home-keep")).clicked() {
-                        cancel = true;
-                    }
-                    if ui
-                        .button(crate::t!("home-delete-selected"))
-                        .danger()
-                        .icon(IconName::Trash)
-                        .clicked()
-                    {
-                        confirm = true;
-                    }
-                });
-            });
-        let open_after = self.pending_open("path-check") || ui.is_dialog_open("path-check");
-        let dismissed = ui.dialog_dismissed("path-check");
-        let mut close = false;
-        if confirm {
-            let chosen: Vec<usize> = st
-                .missing
-                .iter()
-                .filter(|m| m.selected)
-                .map(|m| m.index)
-                .collect();
-            if chosen.is_empty() {
-                self.toast(ToastTone::Info, crate::t!("home-none-deleted-paths"), None);
-            } else {
-                let count = chosen.len();
-                let key = (st.scope, st.name.clone());
-                if let Some(items) = self.path_edits.get_mut(&key) {
-                    let set: HashSet<usize> = chosen.into_iter().collect();
-                    let kept: Vec<String> = items
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| !set.contains(i))
-                        .map(|(_, s)| s.clone())
-                        .collect();
-                    *items = kept;
-                }
-                self.toast(
-                    ToastTone::Success,
-                    crate::t!("home-paths-deleted", count = count),
-                    None,
-                );
-                close = true;
-            }
-        } else if cancel || dismissed {
-            close = true;
-        }
-        if close {
-            ui.close_dialog("path-check");
-        } else if open_after {
-            self.path_check = Some(st);
-        }
-    }
-
     fn path_diff_sheet(&mut self, ui: &mut Ui<'_>) {
-        let Some(st) = self.path_diff.take() else {
+        let Some(mut st) = self.path_diff.take() else {
             return;
         };
         let t = ui.theme();
         let mut confirm = false;
-        let mut cancel = false;
-        ui.dialog("path-diff")
-            .title(crate::t!("home-confirm-save"))
+        let mut cancel = ui.key_pressed(cpui::Key::Escape);
+        let (_, win_h) = ui.window_size();
+        let pad = 16.0;
+        let gap = 10.0;
+        let head_h = 24.0;
+        let label_h = 18.0;
+        let btn_h = 32.0;
+        let body_h = (win_h - pad * 2.0 - head_h - label_h - btn_h - gap * 4.0).max(120.0);
+        ui.overlay(cpui::Place::Fill)
+            .bg(t.surface)
+            .p(pad)
+            .gap(gap)
             .children(|ui| {
-                ui.text(crate::t!(
-                    "home-diff-summary",
-                    name = &st.name,
-                    added = st.added,
-                    removed = st.removed
-                ))
-                .muted()
-                .text_sm();
-                ui.scroll()
-                    .w_fill()
-                    .h(220.0)
-                    .bordered()
-                    .rounded(t.radius)
-                    .p(8)
-                    .children(|ui| {
-                        ui.column().w_fill().gap(4).children(|ui| {
-                            for r in &st.rows {
-                                let (prefix, color) = match r.status {
-                                    PathStatus::Added => ("+", t.success),
-                                    PathStatus::Removed => ("-", t.danger),
-                                    PathStatus::Unchanged => (" ", t.foreground),
-                                };
-                                ui.row().w_fill().gap(6).children(|ui| {
-                                    ui.text(prefix).mono().text_color(color).font_bold();
-                                    ui.text(&r.path)
-                                        .mono()
-                                        .text_sm()
-                                        .selectable()
-                                        .w_fill()
-                                        .text_color(color);
-                                });
-                            }
-                        });
-                    });
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(crate::t!("home-confirm-save")).font_semibold();
+                    ui.text(crate::t!(
+                        "home-diff-summary",
+                        name = &st.name,
+                        added = st.added,
+                        removed = st.removed
+                    ))
+                    .muted()
+                    .text_sm();
+                });
+                ui.row().w_fill().gap(0).children(|ui| {
+                    ui.text(crate::t!("home-diff-left"))
+                        .text_sm()
+                        .muted()
+                        .w(cpui::Sizing::Grow(1.0));
+                    ui.text(crate::t!("home-diff-right"))
+                        .text_sm()
+                        .muted()
+                        .w(cpui::Sizing::Grow(1.0));
+                });
+                crate::app::diff_view::diff_view(ui, &st.diff_rows, body_h, &mut st.expanded);
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
                     if ui.button(crate::t!("home-cancel")).clicked() {
                         cancel = true;
@@ -1947,24 +1767,14 @@ impl RsenvApp {
                     }
                 });
             });
-        let open_after = self.pending_open("path-diff") || ui.is_dialog_open("path-diff");
-        let dismissed = ui.dialog_dismissed("path-diff");
-        let mut close = false;
         if confirm {
             let value = st.new_items.join(";");
             if value.is_empty() {
                 self.toast(ToastTone::Warning, crate::t!("home-path-empty-save"), None);
-                close = true;
             } else {
                 self.try_submit_path_value(st.scope, &st.name, st.disabled, value, true);
-                close = true;
             }
-        } else if cancel || dismissed {
-            close = true;
-        }
-        if close {
-            ui.close_dialog("path-diff");
-        } else if open_after {
+        } else if !cancel {
             self.path_diff = Some(st);
         }
     }
@@ -1975,25 +1785,47 @@ impl RsenvApp {
         };
         let t = ui.theme();
         let mut confirm = false;
-        let mut cancel = false;
-        ui.dialog("global-check")
-            .title(crate::t!("home-check-result"))
+        let mut cancel = ui.key_pressed(cpui::Key::Escape);
+        let (_, win_h) = ui.window_size();
+        let pad = 16.0;
+        let gap = 10.0;
+        let body_h = (win_h - pad * 2.0 - 24.0 - 26.0 - 32.0 - gap * 4.0).max(120.0);
+        ui.overlay(cpui::Place::Fill)
+            .bg(t.surface)
+            .p(pad)
+            .gap(gap)
             .children(|ui| {
-                ui.row().w_fill().gap(8).children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(crate::t!("home-check-result")).font_semibold();
+                    ui.spacer();
                     ui.badge(crate::t!("home-total-paths", count = st.check.total));
                     ui.badge(crate::t!("home-exist-paths", count = st.check.exist))
                         .success();
+                    if !st.check.duplicates.is_empty() {
+                        ui.badge(crate::t!(
+                            "home-dup-paths",
+                            count = st.check.duplicates.len()
+                        ))
+                        .warning();
+                    }
                     ui.badge(crate::t!(
                         "home-missing-paths",
                         count = st.check.missing.len()
                     ))
                     .danger();
                 });
-                if st.check.missing.is_empty() {
+                let issues = st.check.duplicates.len() + st.check.missing.len();
+                if issues == 0 {
                     ui.text(crate::t!("home-no-missing")).text_color(t.success);
                 } else {
-                    let total = st.check.missing.len();
-                    let sel = st.check.missing.iter().filter(|c| c.selected).count();
+                    let total = issues;
+                    let sel = st
+                        .check
+                        .duplicates
+                        .iter()
+                        .chain(st.check.missing.iter())
+                        .filter(|c| c.selected)
+                        .count();
                     let mut all = sel == total && total > 0;
                     let was_all = all;
                     ui.checkbox(
@@ -2002,28 +1834,29 @@ impl RsenvApp {
                     )
                     .indeterminate(sel > 0 && sel < total);
                     if all != was_all {
-                        for c in &mut st.check.missing {
+                        for c in st.check.duplicates.iter_mut().chain(st.check.missing.iter_mut()) {
                             c.selected = all;
                         }
                     }
                     ui.scroll()
                         .w_fill()
-                        .h(220.0)
+                        .h(body_h)
                         .bordered()
                         .rounded(t.radius)
                         .p(8)
                         .children(|ui| {
-                            ui.column().w_fill().gap(6).children(|ui| {
-                                for c in &mut st.check.missing {
-                                    let label = match &c.item {
-                                        CheckItem::Var { name, value } => {
-                                            format!("[{}] {} = {}", c.scope.label(), name, value)
-                                        }
-                                        CheckItem::PathItem { name, item, .. } => {
-                                            format!("[{}] {}: {}", c.scope.label(), name, item)
-                                        }
-                                    };
-                                    ui.checkbox(&mut c.selected, label);
+                            ui.column().w_fill().gap(10).children(|ui| {
+                                if !st.check.duplicates.is_empty() {
+                                    ui.text(crate::t!("home-dup-section")).text_sm().muted();
+                                    for c in &mut st.check.duplicates {
+                                        Self::check_candidate_row(ui, c);
+                                    }
+                                }
+                                if !st.check.missing.is_empty() {
+                                    ui.text(crate::t!("home-missing-section")).text_sm().muted();
+                                    for c in &mut st.check.missing {
+                                        Self::check_candidate_row(ui, c);
+                                    }
                                 }
                             });
                         });
@@ -2042,14 +1875,13 @@ impl RsenvApp {
                     }
                 });
             });
-        let open_after = self.pending_open("global-check") || ui.is_dialog_open("global-check");
-        let dismissed = ui.dialog_dismissed("global-check");
-        let mut close = false;
+        let mut close = cancel;
         if confirm {
             let selected: Vec<logic::Candidate> = st
                 .check
-                .missing
+                .duplicates
                 .iter()
+                .chain(st.check.missing.iter())
                 .filter(|c| c.selected)
                 .cloned()
                 .collect();
@@ -2077,24 +1909,35 @@ impl RsenvApp {
                     }
                     close = true;
                 } else {
-                    let msg =
-                        crate::t!("home-deleted-summary", parts = parts.join(", "));
+                    let msg = crate::t!("home-deleted-summary", parts = parts.join(", "));
                     let change = Change::new(msg)
                         .ops(Scope::System, r.system)
-                        .ops(Scope::User, r.user)
-                        .effect(Effect::CloseDialog("global-check"));
+                        .ops(Scope::User, r.user);
                     if self.submit(change) {
                         close = true;
                     }
                 }
             }
-        } else if cancel || dismissed {
-            close = true;
         }
-        if close {
-            ui.close_dialog("global-check");
-        } else if open_after {
+        if !close {
             self.global_check = Some(st);
         }
     }
+
+    /// 路径检测结果中的一项：复选框 + 换行显示的完整路径/值。
+    fn check_candidate_row(ui: &mut Ui<'_>, c: &mut logic::Candidate) {
+        let (head, detail) = match &c.item {
+            CheckItem::Var { name, value } => {
+                (format!("[{}] {}", c.scope.label(), name), value.clone())
+            }
+            CheckItem::PathItem { name, item, .. } => {
+                (format!("[{}] {}", c.scope.label(), name), item.clone())
+            }
+        };
+        ui.column().w_fill().gap(2).children(|ui| {
+            ui.checkbox(&mut c.selected, head);
+            ui.text(detail).mono().text_sm().selectable().w_fill();
+        });
+    }
+
 }
