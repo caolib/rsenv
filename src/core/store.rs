@@ -35,6 +35,8 @@ pub struct UiState {
     /// Path 变量卡片展开状态（key: `system:path` / `user:path`）
     pub path_cards: BTreeMap<String, bool>,
     pub window: WindowState,
+    /// 上次成功检查更新的 Unix 时间（秒），0 表示从未检查。
+    pub last_update_check: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -92,6 +94,10 @@ impl AppData {
                         maximized: w.get("maximized").and_then(Value::as_bool).unwrap_or(false),
                     })
                     .unwrap_or_default(),
+                last_update_check: ui
+                    .and_then(|u| u.get("lastUpdateCheck"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0),
             },
         }
     }
@@ -115,6 +121,7 @@ impl AppData {
                     "height": self.ui.window.height,
                     "maximized": self.ui.window.maximized,
                 },
+                "lastUpdateCheck": self.ui.last_update_check,
             }
         })
     }
@@ -179,7 +186,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::model::{AltValue, DisabledVar, LayoutMode, Scheme, Scope};
+    use crate::core::model::{AltValue, DisabledVar, LayoutMode, Scheme, Scope, UpdateFrequency};
 
     fn tmp_store(tag: &str) -> Store {
         let dir = std::env::temp_dir().join(format!("rsenv-store-test-{tag}-{}", std::process::id()));
@@ -209,6 +216,9 @@ mod tests {
         d.ui.page_sizes.insert("t".into(), 50);
         d.ui.path_cards.insert("system:path".into(), false);
         d.ui.first_use_done = true;
+        d.settings.update_frequency = UpdateFrequency::Weekly;
+        d.settings.update_mirror = "https://mirror.example/".into();
+        d.ui.last_update_check = 1234567890;
         d.ui.window = WindowState {
             x: Some(120.0),
             y: Some(80.0),

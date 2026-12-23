@@ -50,3 +50,15 @@ core-var-name-invalid = Variable name can't contain '=' or null characters
 core-var-name-too-long = Variable name is too long
 core-reg-permission-denied = Permission denied: can't write { $scope } environment variables
 core-reg-write-failed = Couldn't write { $scope } environment variables: { $error }
+
+core-update-parse-failed = Couldn't parse update info: { $error }
+core-update-invalid-version = Invalid version: { $version }
+core-update-no-asset = No installer in the release
+core-update-no-digest = Release asset has no SHA-256 digest
+core-update-tool-failed = Couldn't run curl: { $error }
+core-update-http-failed = Network request failed (exit code { $code })
+core-update-network-failed = Network request failed: { $error }
+core-update-write-failed = Couldn't write update file: { $error }
+core-update-read-failed = Couldn't read installer: { $error }
+core-update-size-mismatch = Installer size mismatch (expected { $expected }, got { $actual })
+core-update-hash-mismatch = Installer SHA-256 verification failed

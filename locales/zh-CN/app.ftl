@@ -59,3 +59,17 @@ app-diff-folded = { $count } 行未变化
 app-diff-none = 无差异
 app-diff-path-none = Path 无变化
 app-diff-path-rest = 其余 { $count } 项未变化
+
+app-update-available = 有更新 v{ $version }
+app-update-downloading = 下载中 { $percent }%
+app-update-restart = 重启更新
+app-update-retry = 重试更新
+app-update-found-tip = 发现新版本 v{ $version }，点击下载
+app-update-portable-tip = 发现新版本 v{ $version }，点击打开下载页
+app-update-downloading-tip = 正在下载 v{ $version}
+app-update-ready-tip = 新版本 v{ $version } 已下载，点击重启安装
+app-update-ready-close-tip = 新版本 v{ $version } 已下载，关闭应用后将自动安装
+app-update-failed-tip = 更新失败：{ $error }
+app-update-latest-toast = 已是最新版本
+app-update-check-failed-toast = 检查更新失败
+app-update-image-verifying = 正在校验…

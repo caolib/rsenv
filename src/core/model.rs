@@ -105,6 +105,56 @@ impl LayoutMode {
     }
 }
 
+/// 自动检查更新的频率。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UpdateFrequency {
+    EveryStart,
+    #[default]
+    Daily,
+    Weekly,
+    Off,
+}
+
+impl UpdateFrequency {
+    pub const ALL: [UpdateFrequency; 4] = [
+        UpdateFrequency::EveryStart,
+        UpdateFrequency::Daily,
+        UpdateFrequency::Weekly,
+        UpdateFrequency::Off,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            UpdateFrequency::EveryStart => "everyStart",
+            UpdateFrequency::Daily => "daily",
+            UpdateFrequency::Weekly => "weekly",
+            UpdateFrequency::Off => "off",
+        }
+    }
+
+    pub fn parse(s: &str) -> UpdateFrequency {
+        match s {
+            "everyStart" => UpdateFrequency::EveryStart,
+            "weekly" => UpdateFrequency::Weekly,
+            "off" => UpdateFrequency::Off,
+            _ => UpdateFrequency::Daily,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        crate::i18n::update_frequency_label(self)
+    }
+
+    /// 两次自动检查之间的最短间隔（秒）；每次启动与关闭时不按时间间隔。
+    pub fn interval_secs(self) -> i64 {
+        match self {
+            UpdateFrequency::EveryStart | UpdateFrequency::Off => 0,
+            UpdateFrequency::Daily => 24 * 60 * 60,
+            UpdateFrequency::Weekly => 7 * 24 * 60 * 60,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Language {
     #[default]
@@ -177,6 +227,9 @@ pub struct Settings {
     pub language: Language,
     pub default_export_folder: String,
     pub backup_max_files: u32,
+    pub update_frequency: UpdateFrequency,
+    /// 更新下载/检查使用的镜像前缀（用户手动填写，空则直连 GitHub）
+    pub update_mirror: String,
 }
 
 impl Default for Settings {
@@ -191,6 +244,8 @@ impl Default for Settings {
             language: Language::ZhCn,
             default_export_folder: String::new(),
             backup_max_files: DEFAULT_BACKUP_MAX_FILES,
+            update_frequency: UpdateFrequency::Daily,
+            update_mirror: String::new(),
         }
     }
 }
@@ -260,6 +315,12 @@ impl Settings {
         if let Some(m) = max {
             self.backup_max_files = m;
         }
+        if let Some(u) = o.get("updateCheck").and_then(Value::as_str) {
+            self.update_frequency = UpdateFrequency::parse(u);
+        }
+        if let Some(m) = o.get("updateMirror").and_then(Value::as_str) {
+            self.update_mirror = m.trim().chars().take(300).collect();
+        }
     }
 
     /// 完整设置（本地存储用）。
@@ -268,6 +329,8 @@ impl Settings {
         if let Value::Object(o) = &mut v {
             o.insert("layoutMode".into(), Value::String(self.layout_mode.key().into()));
             o.insert("language".into(), Value::String(self.language.key().into()));
+            o.insert("updateCheck".into(), Value::String(self.update_frequency.key().into()));
+            o.insert("updateMirror".into(), Value::String(self.update_mirror.clone()));
         }
         v
     }

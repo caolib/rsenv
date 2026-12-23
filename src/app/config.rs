@@ -96,6 +96,7 @@ impl RsenvApp {
                 self.sensitive_card(ui);
                 self.export_card(ui);
                 self.backup_card(ui);
+                self.update_card(ui);
             });
         });
     }

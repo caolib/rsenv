@@ -50,3 +50,15 @@ core-var-name-invalid = 变量名不能包含 '=' 或空字符
 core-var-name-too-long = 变量名过长
 core-reg-permission-denied = 权限不足：无法写入{ $scope }环境变量
 core-reg-write-failed = 写入{ $scope }环境变量失败：{ $error }
+
+core-update-parse-failed = 解析更新信息失败：{ $error }
+core-update-invalid-version = 版本号无效：{ $version }
+core-update-no-asset = 发布中没有安装包
+core-update-no-digest = 发布资产缺少 SHA-256 校验值
+core-update-tool-failed = 无法运行 curl：{ $error }
+core-update-http-failed = 网络请求失败（退出码 { $code }）
+core-update-network-failed = 网络请求失败：{ $error }
+core-update-write-failed = 写入更新文件失败：{ $error }
+core-update-read-failed = 读取安装包失败：{ $error }
+core-update-size-mismatch = 安装包大小不符（应为 { $expected }，实际 { $actual }）
+core-update-hash-mismatch = 安装包 SHA-256 校验失败

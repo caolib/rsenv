@@ -11,7 +11,7 @@ use fluent_bundle::{FluentResource};
 
 pub use fluent_bundle::FluentArgs;
 
-use crate::core::model::{Language, Scope};
+use crate::core::model::{Language, Scope, UpdateFrequency};
 
 mod catalog {
     use crate::core::model::Language;
@@ -134,6 +134,15 @@ pub fn scope_label(scope: Scope) -> &'static str {
     match scope {
         Scope::System => crate::t!("common-system"),
         Scope::User => crate::t!("common-user"),
+    }
+}
+
+pub fn update_frequency_label(freq: UpdateFrequency) -> &'static str {
+    match freq {
+        UpdateFrequency::EveryStart => crate::t!("config-update-every-start"),
+        UpdateFrequency::Daily => crate::t!("config-update-daily"),
+        UpdateFrequency::Weekly => crate::t!("config-update-weekly"),
+        UpdateFrequency::Off => crate::t!("config-update-off"),
     }
 }
 

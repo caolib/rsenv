@@ -11,6 +11,7 @@ use crate::core::elevation::ApplyError;
 use crate::core::env;
 use crate::core::model::{EnvOp, Scope};
 use crate::core::store::AppData;
+use crate::core::updater::{self, UpdateInfo};
 
 pub type DataUpdate = Box<dyn FnOnce(&mut AppData) + Send>;
 
@@ -105,6 +106,15 @@ pub enum TaskDone {
     Cleanup {
         result: Result<CleanupResult, String>,
     },
+    UpdateChecked {
+        manual: bool,
+        result: Result<Option<UpdateInfo>, String>,
+    },
+    UpdateProgress(u8),
+    UpdateDownloaded {
+        info: UpdateInfo,
+        result: Result<PathBuf, String>,
+    },
 }
 
 /// 后台任务执行器：线程 + channel，完成后用 [`cpui::Waker`] 唤醒 UI。
@@ -117,6 +127,8 @@ pub struct Tasks {
     pub listing: bool,
     pub cleaning: bool,
     pub backups_running: usize,
+    pub checking_update: bool,
+    pub downloading_update: bool,
 }
 
 impl Default for Tasks {
@@ -130,6 +142,8 @@ impl Default for Tasks {
             listing: false,
             cleaning: false,
             backups_running: 0,
+            checking_update: false,
+            downloading_update: false,
         }
     }
 }
@@ -215,6 +229,42 @@ impl Tasks {
         });
     }
 
+    /// 后台检查 GitHub 最新稳定版。
+    pub fn check_update(&mut self, manual: bool, mirror: String) {
+        if self.checking_update {
+            return;
+        }
+        self.checking_update = true;
+        let current = updater::current_version().to_string();
+        self.spawn(move || TaskDone::UpdateChecked {
+            manual,
+            result: updater::check_latest(&current, &mirror),
+        });
+    }
+
+    /// 后台下载并校验安装包；进度通过 `UpdateProgress` 报告。
+    pub fn download_update(&mut self, info: UpdateInfo, mirror: String) {
+        if self.downloading_update {
+            return;
+        }
+        self.downloading_update = true;
+        let tx = self.tx.clone();
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            let progress = |p: u8| {
+                let _ = tx.send(TaskDone::UpdateProgress(p));
+                if let Some(w) = &waker {
+                    w.wake();
+                }
+            };
+            let result = updater::download(&info, &mirror, &progress);
+            let _ = tx.send(TaskDone::UpdateDownloaded { info, result });
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
+    }
+
     pub fn poll(&mut self) -> Vec<TaskDone> {
         let mut out = Vec::new();
         while let Ok(d) = self.rx.try_recv() {
@@ -223,6 +273,9 @@ impl Tasks {
                 TaskDone::Backup { .. } => self.backups_running = self.backups_running.saturating_sub(1),
                 TaskDone::Backups { .. } => self.listing = false,
                 TaskDone::Cleanup { .. } => self.cleaning = false,
+                TaskDone::UpdateChecked { .. } => self.checking_update = false,
+                TaskDone::UpdateProgress(_) => {}
+                TaskDone::UpdateDownloaded { .. } => self.downloading_update = false,
             }
             out.push(d);
         }

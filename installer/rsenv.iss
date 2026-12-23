@@ -32,6 +32,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\target\release\rsenv.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "installation.txt"; DestDir: "{app}"; DestName: "rsenv-installation"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\rsenv"; Filename: "{app}\rsenv.exe"

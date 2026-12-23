@@ -8,3 +8,4 @@ pub mod model;
 pub mod path_var;
 pub mod registry;
 pub mod store;
+pub mod updater;

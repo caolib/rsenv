@@ -7,6 +7,7 @@ pub mod highlight;
 pub mod home;
 pub mod logic;
 pub mod ops;
+pub mod update;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -27,6 +28,7 @@ use groups::{GroupDraft, SchemeDraft};
 use home::{GlobalCheckState, PathCheckState, PathDiffState, VarEditor};
 use logic::{PathCache, SearchHit};
 use ops::{BackupKind, Change, Effect, TaskDone, Tasks};
+use update::UpdatePhase;
 
 cpui::actions! {
     /// 应用快捷键命令。
@@ -146,6 +148,18 @@ pub struct RsenvApp {
     pub backup_selected: HashSet<PathBuf>,
     /// 待确认删除的备份路径
     pub pending_delete_backups: Option<Vec<PathBuf>>,
+
+    // ---------------- 软件更新
+    pub update: UpdatePhase,
+    pub update_relaunch: bool,
+    pub update_exit_spawned: bool,
+    pub update_checked_this_run: bool,
+    /// 最近一次自动检查的 Unix 时间（秒），仅内存中，用于失败后避免反复请求
+    pub update_auto_attempt: i64,
+    pub app_started: std::time::Instant,
+    /// 由安装包安装时当前 exe 的路径；开发运行/便携版为 None
+    pub installed_exe: Option<PathBuf>,
+    pub update_mirror_input: String,
 }
 
 impl RsenvApp {
@@ -163,6 +177,7 @@ impl RsenvApp {
         let gate = if data.ui.first_use_done { Gate::Done } else { Gate::Pending };
         let hex_input = data.settings.primary_color.clone();
         let font_input = data.settings.font_family.clone();
+        let mirror_input = data.settings.update_mirror.clone();
         let gate_folder = backup::default_folder();
         RsenvApp {
             store,
@@ -213,6 +228,14 @@ impl RsenvApp {
             pending_cleanup: false,
             backup_selected: HashSet::new(),
             pending_delete_backups: None,
+            update: UpdatePhase::Idle,
+            update_relaunch: false,
+            update_exit_spawned: false,
+            update_checked_this_run: false,
+            update_auto_attempt: 0,
+            app_started: std::time::Instant::now(),
+            installed_exe: crate::core::updater::installed_exe(),
+            update_mirror_input: mirror_input,
         }
     }
 
@@ -671,6 +694,11 @@ impl RsenvApp {
                     }
                     Err(e) => self.toast(ToastTone::Danger, crate::t!("app-cleanup-failed"), Some(e)),
                 },
+                TaskDone::UpdateChecked { manual, result } => self.on_update_checked(manual, result),
+                TaskDone::UpdateProgress(p) => self.on_update_progress(p),
+                TaskDone::UpdateDownloaded { info, result } => {
+                    self.on_update_downloaded(info, result)
+                }
             }
         }
     }
@@ -1063,6 +1091,7 @@ impl RsenvApp {
                         self.save_store();
                     }
                 }
+                self.update_status_button(ui);
                 ui.text(format!("v{}", env!("CARGO_PKG_VERSION")))
                     .text_sm()
                     .muted();
@@ -1236,6 +1265,7 @@ impl App for RsenvApp {
             self.start_initial_backup(folder);
         }
         if app.windows().is_empty() {
+            self.finish_update_on_exit();
             app.quit();
         }
     }
@@ -1243,6 +1273,7 @@ impl App for RsenvApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         crate::i18n::set_locale(self.data.settings.language);
         self.poll_auto_refresh(ui);
+        self.poll_update(ui);
         self.sample_window_state(ui);
         self.process_tasks();
         self.drain_effects(ui);
@@ -1377,6 +1408,75 @@ mod tests {
         app.query.clear();
         app.sync_search();
         assert!(app.search_hits.is_empty());
+    }
+
+    #[test]
+    fn renders_update_states() {
+        use crate::core::updater::UpdateInfo;
+        let info = UpdateInfo {
+            version: "9.9.9".into(),
+            url: "https://example.invalid/setup.exe".into(),
+            size: 100,
+            sha256: "0".repeat(64),
+            page_url: "https://example.invalid/release".into(),
+        };
+        let phases = [
+            UpdatePhase::Idle,
+            UpdatePhase::Checking,
+            UpdatePhase::Latest,
+            UpdatePhase::Found(info.clone()),
+            UpdatePhase::Downloading { info: info.clone(), percent: 42 },
+            UpdatePhase::Ready { info: info.clone(), path: std::env::temp_dir().join("x.exe") },
+            UpdatePhase::CheckFailed("network down".into()),
+            UpdatePhase::DownloadFailed { info: info.clone(), error: "bad hash".into() },
+        ];
+        for phase in phases {
+            for installed in [None, Some(PathBuf::from(r"C:\rsenv\rsenv.exe"))] {
+                for page in [Page::Env, Page::Config] {
+                    let mut app = test_app(page);
+                    app.installed_exe = installed.clone();
+                    app.update = phase.clone();
+                    app.data.ui.last_update_check = 1_700_000_000;
+                    assert_eq!(app.has_status_button(), !matches!(
+                        phase,
+                        UpdatePhase::Idle
+                            | UpdatePhase::Checking
+                            | UpdatePhase::Latest
+                            | UpdatePhase::CheckFailed(_)
+                    ));
+                    cpui::doctest::run(app);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exit_resets_incomplete_update_check() {
+        use crate::core::updater::UpdateInfo;
+        let info = UpdateInfo {
+            version: "9.9.9".into(),
+            url: String::new(),
+            size: 1,
+            sha256: "0".repeat(64),
+            page_url: String::new(),
+        };
+        for phase in [
+            UpdatePhase::Checking,
+            UpdatePhase::Found(info.clone()),
+            UpdatePhase::Downloading { info: info.clone(), percent: 10 },
+            UpdatePhase::DownloadFailed { info, error: "x".into() },
+        ] {
+            let mut app = test_app(Page::Config);
+            app.data.ui.last_update_check = 123;
+            app.update = phase;
+            app.finish_update_on_exit();
+            assert_eq!(app.data.ui.last_update_check, 0);
+        }
+        let mut app = test_app(Page::Config);
+        app.data.ui.last_update_check = 123;
+        app.update = UpdatePhase::Latest;
+        app.finish_update_on_exit();
+        assert_eq!(app.data.ui.last_update_check, 123);
     }
 
     #[test]

@@ -59,3 +59,17 @@ app-diff-folded = { $count } unchanged lines
 app-diff-none = No changes
 app-diff-path-none = No Path changes
 app-diff-path-rest = { $count } other items unchanged
+
+app-update-available = Update v{ $version }
+app-update-downloading = Downloading { $percent }%
+app-update-restart = Restart to Update
+app-update-retry = Retry Update
+app-update-found-tip = Version v{ $version } available; click to download
+app-update-portable-tip = Version v{ $version } available; click to open the download page
+app-update-downloading-tip = Downloading v{ $version }
+app-update-ready-tip = Version v{ $version } downloaded; click to restart and install
+app-update-ready-close-tip = Version v{ $version } downloaded; installs when the app closes
+app-update-failed-tip = Update failed: { $error }
+app-update-latest-toast = You're up to date
+app-update-check-failed-toast = Update check failed
+app-update-image-verifying = Verifying…
