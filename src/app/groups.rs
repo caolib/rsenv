@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use cpui::{IconName, Ui};
+use cpui::{FontWeight, IconName, Ui};
 
+use crate::app::highlight;
 use crate::app::logic;
 use crate::app::ops::{Change, Effect};
 use crate::app::{Cmd, RsenvApp, ToastTone};
@@ -95,6 +96,8 @@ impl RsenvApp {
 
     fn group_card(&mut self, ui: &mut Ui<'_>, g: &Group, t: cpui::Theme) {
         let mut acts: Vec<GroupAct> = Vec::new();
+        let q = self.group_query.trim().to_string();
+        let q_lower = q.to_lowercase();
         ui.column()
             .w_fill()
             .gap(8)
@@ -104,7 +107,8 @@ impl RsenvApp {
             .rounded(t.radius_lg)
             .children(|ui| {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text(&g.name).font_semibold();
+                    let name_el = highlight::rich(ui, &g.name, &q, false, Some(FontWeight::SEMIBOLD));
+                    drop(name_el);
                     match g.scope {
                         Scope::System => {
                             ui.badge(crate::t!("groups-system")).warning();
@@ -125,7 +129,20 @@ impl RsenvApp {
                 if !g.variables.is_empty() {
                     ui.flow().w_fill().gap(6).children(|ui| {
                         for v in &g.variables {
-                            ui.badge(v).tone(cpui::Tone::Neutral);
+                            if !q_lower.is_empty() && v.to_lowercase().contains(&q_lower) {
+                                // 命中时用自绘标签承载富文本高亮，样式与 Neutral badge 一致
+                                ui.row()
+                                    .px(8)
+                                    .py(2)
+                                    .bg(t.muted)
+                                    .rounded(9999)
+                                    .children(|ui| {
+                                        let el = highlight::rich(ui, v, &q, false, None).text_sm();
+                                        drop(el);
+                                    });
+                            } else {
+                                ui.badge(v).tone(cpui::Tone::Neutral);
+                            }
                         }
                     });
                 }

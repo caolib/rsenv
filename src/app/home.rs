@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use cpui::{IconName, TableColumn, Ui};
+use cpui::{FontWeight, IconName, TableColumn, Ui};
 
+use crate::app::highlight;
 use crate::app::logic::{self, CheckItem, GlobalCheck, PathCache, VarView, join_path_items};
 use crate::app::ops::{Change, Effect};
 use crate::app::{Cmd, RsenvApp, ToastTone};
@@ -363,6 +364,7 @@ impl RsenvApp {
         let scope = v.scope;
         let key = (scope, v.name.clone());
         let original = v.value.clone();
+        let query = self.query.clone();
         {
             let items = self
                 .path_edits
@@ -429,11 +431,17 @@ impl RsenvApp {
                         {
                             toggle_open = true;
                         }
+                        let mut name_el = highlight::rich(
+                            ui,
+                            &v.name,
+                            &query,
+                            true,
+                            Some(FontWeight::SEMIBOLD),
+                        );
                         if dirty {
-                            ui.text(&v.name).font_semibold().mono().text_color(t.warning);
-                        } else {
-                            ui.text(&v.name).font_semibold().mono();
+                            name_el = name_el.text_color(t.warning);
                         }
+                        drop(name_el);
                         ui.badge(crate::t!("home-path-count", count = len));
                         if v.disabled {
                             ui.badge(crate::t!("home-disabled")).warning();
@@ -526,6 +534,8 @@ impl RsenvApp {
             return;
         }
         let mut acts: Vec<PathRowAct> = Vec::new();
+        let query = self.query.clone();
+        let hl = t.warning.alpha(0.35);
         if let Some(items) = self.path_edits.get_mut(key) {
             let cache = &self.path_cache;
             ui.list(n)
@@ -549,10 +559,16 @@ impl RsenvApp {
                                 ui.icon(IconName::Success).size(16).text_color(t.success);
                             }
                         }
-                        ui.text_input(&mut items[i])
+                        let ranges = logic::highlight_ranges(&items[i], &query);
+                        let mut input = ui
+                            .text_input(&mut items[i])
                             .mono()
                             .small()
                             .placeholder(crate::t!("home-path-placeholder"));
+                        for r in ranges {
+                            input = input.highlight(r, hl);
+                        }
+                        drop(input);
                         if ui
                             .button("")
                             .icon(IconName::FolderOpen)
@@ -866,13 +882,17 @@ impl RsenvApp {
         let h = ((vars.len() + 1) as f32 * 34.0 + 24.0).min(560.0);
         let settings = self.data.settings.clone();
         let show_full = self.show_full.clone();
+        let q = self.query.clone();
         let mut acts: Vec<(usize, CardAct)> = Vec::new();
         ui.table(&cols, vars.len())
             .row_height(34)
             .h(h)
             .show(|row, i| {
                 let v = &vars[i];
-                row.text(&v.name).mono();
+                row.cell(|ui| {
+                    let el = highlight::rich(ui, &v.name, &q, true, None).truncate().w_fill();
+                    drop(el);
+                });
                 let sensitive = settings.is_sensitive(&v.name);
                 let shown = show_full.contains(&(v.scope, v.name.clone()));
                 let display = if sensitive && !shown {
@@ -880,7 +900,10 @@ impl RsenvApp {
                 } else {
                     v.value.clone()
                 };
-                row.text(display).mono().truncate();
+                row.cell(|ui| {
+                    let el = highlight::rich(ui, &display, &q, true, None).truncate().w_fill();
+                    drop(el);
+                });
                 row.cell(|ui| {
                     ui.row().gap(2).children(|ui| {
                         if ui
@@ -928,6 +951,7 @@ impl RsenvApp {
 
     fn var_card(&mut self, ui: &mut Ui<'_>, v: &VarView) {
         let t = ui.theme();
+        let q = self.query.clone();
         let sensitive = self.data.settings.is_sensitive(&v.name);
         let shown = self.show_full.contains(&(v.scope, v.name.clone()));
         let masked = sensitive && !shown;
@@ -948,17 +972,28 @@ impl RsenvApp {
             .opacity(if v.disabled { 0.7 } else { 1.0 })
             .children_with_response(|ui| {
                 ui.row().w_fill().gap(4).items_center().children(|ui| {
-                    ui.text(&v.name).font_semibold().truncate().w_fill();
+                    let name_el = highlight::rich(
+                        ui,
+                        &v.name,
+                        &q,
+                        false,
+                        Some(FontWeight::SEMIBOLD),
+                    )
+                    .truncate()
+                    .w_fill();
+                    drop(name_el);
                     if v.disabled {
                         ui.badge(crate::t!("home-disabled")).warning();
                     }
                 });
-                ui.text(&display)
-                    .mono()
+                let mut value_el = highlight::rich(ui, &display, &q, true, None)
                     .text_sm()
                     .truncate()
-                    .w_fill()
-                    .when(masked, |e| e.muted());
+                    .w_fill();
+                if masked {
+                    value_el = value_el.muted();
+                }
+                drop(value_el);
             });
         ui.context_menu(&resp).children(|ui| {
             if ui

@@ -3,6 +3,7 @@
 pub mod config;
 pub mod diff_view;
 pub mod groups;
+pub mod highlight;
 pub mod home;
 pub mod logic;
 pub mod ops;

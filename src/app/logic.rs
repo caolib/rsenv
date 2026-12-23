@@ -68,6 +68,39 @@ pub fn matches(v: &VarView, query: &str) -> bool {
     v.name.to_lowercase().contains(&q) || v.value.to_lowercase().contains(&q)
 }
 
+/// 大小写不敏感地找出 `query` 在 `text` 中的所有不重叠命中（字节区间）。
+pub fn highlight_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let q: String = query.chars().flat_map(char::to_lowercase).collect();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut lower = String::with_capacity(text.len());
+    // 每个原字符在用小写形式表示的字符串中占用的区间：(lower_start, lower_end, orig_start, orig_end)
+    let mut bounds: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for (i, c) in text.char_indices() {
+        let start = lower.len();
+        for lc in c.to_lowercase() {
+            lower.push(lc);
+        }
+        bounds.push((start, lower.len(), i, i + c.len_utf8()));
+    }
+    lower
+        .match_indices(&q)
+        .map(|(ms, m)| {
+            let me = ms + m.len();
+            let start = bounds
+                .iter()
+                .find(|b| b.0 <= ms && ms < b.1)
+                .map_or(text.len(), |b| b.2);
+            let end = bounds
+                .iter()
+                .find(|b| b.0 < me && me <= b.1)
+                .map_or(text.len(), |b| b.3);
+            start..end
+        })
+        .collect()
+}
+
 /// 敏感值遮挡（与旧插件一致）：长度 > 10 时显示前一半 + `...`，否则原样显示。
 pub fn mask_value(value: &str) -> String {
     let n = value.chars().count();
@@ -349,6 +382,14 @@ mod tests {
             names,
             vec![("A".into(), false), ("b".into(), false), ("Z".into(), true), ("x".into(), true)]
         );
+    }
+
+    #[test]
+    fn highlight_ranges_ci() {
+        assert_eq!(highlight_ranges("Path;path;PATH", "path"), vec![0..4, 5..9, 10..14]);
+        assert_eq!(highlight_ranges("中文Abc中文abc", "ABC"), vec![6..9, 15..18]);
+        assert!(highlight_ranges("", "x").is_empty());
+        assert!(highlight_ranges("abc", "").is_empty());
     }
 
     #[test]
