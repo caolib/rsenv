@@ -48,6 +48,9 @@ fn set_app_user_model_id() {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(core::elevation::HELPER_FLAG) {
+        if let Ok(store) = core::store::Store::default_location() {
+            i18n::set_locale(store.load().settings.language);
+        }
         std::process::exit(core::elevation::helper_main(&args[2..]));
     }
     set_app_user_model_id();

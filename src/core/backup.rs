@@ -30,7 +30,17 @@ pub fn is_protected(name: &str) -> bool {
 }
 
 fn entries(vars: &[super::registry::RegVar]) -> Value {
-    Value::Array(vars.iter().map(|v| json!({"name": v.name, "value": v.value})).collect())
+    Value::Array(
+        vars.iter()
+            .map(|v| {
+                if v.expand {
+                    json!({"name": v.name, "value": v.value, "expand": true})
+                } else {
+                    json!({"name": v.name, "value": v.value})
+                }
+            })
+            .collect(),
+    )
 }
 
 /// 当前完整配置（不含 exportTime）。
@@ -156,6 +166,7 @@ fn var_list(v: &Value, key: &str) -> Vec<VarEntry> {
                     Some(VarEntry {
                         name: x.get("name")?.as_str()?.to_string(),
                         value: x.get("value").and_then(Value::as_str).unwrap_or("").to_string(),
+                        expand: x.get("expand").and_then(Value::as_bool),
                     })
                 })
                 .collect()
@@ -355,20 +366,30 @@ fn plan_overwrite(backup: &Value, data: &AppData, snap: &Snapshot) -> ImportPlan
     }
     for scope in Scope::ALL {
         let disabled: Vec<String> = plan.disabled.get(scope).keys().cloned().collect();
+        let mut deleted = 0;
         for name in &disabled {
-            if snap.find(scope, name).is_some() {
-                ops_mut(&mut plan, scope).push(EnvOp::delete(name.clone()));
+            if let Some(cur) = snap.find(scope, name) {
+                ops_mut(&mut plan, scope).push(EnvOp::delete(cur.name.clone()));
+                deleted += 1;
             }
         }
         let mut changed = 0;
         for e in backup_vars(backup, scope) {
+            if super::registry::validate_name(&e.name).is_err()
+                || super::registry::validate_value(&e.value).is_err()
+            {
+                continue;
+            }
             if disabled.iter().any(|d| d.eq_ignore_ascii_case(&e.name)) {
                 continue;
             }
-            if snap.find(scope, &e.name).is_some_and(|cur| cur.value == e.value) {
+            if snap
+                .find(scope, &e.name)
+                .is_some_and(|cur| cur.value == e.value && (e.expand != Some(true) || cur.expand))
+            {
                 continue;
             }
-            ops_mut(&mut plan, scope).push(EnvOp::set(e.name, e.value));
+            ops_mut(&mut plan, scope).push(EnvOp::set_with_expand(e.name, e.value, e.expand));
             changed += 1;
         }
         plan.summary.push(crate::t!(
@@ -376,6 +397,13 @@ fn plan_overwrite(backup: &Value, data: &AppData, snap: &Snapshot) -> ImportPlan
             scope = scope.label(),
             n = changed
         ));
+        if deleted > 0 {
+            plan.summary.push(crate::t!(
+                "core-import-vars-deleted",
+                scope = scope.label(),
+                n = deleted
+            ));
+        }
     }
     plan
 }
@@ -405,7 +433,7 @@ fn plan_incremental(backup: &Value, data: &AppData, snap: &Snapshot) -> ImportPl
         for scope in Scope::ALL {
             for (name, list) in incoming.get(scope) {
                 let cur = plan.alternatives.get_mut(scope);
-                if !cur.contains_key(name) {
+                if !cur.keys().any(|k| k.eq_ignore_ascii_case(name)) {
                     cur.insert(name.clone(), list.clone());
                     alt_added += 1;
                 }
@@ -446,23 +474,37 @@ fn plan_incremental(backup: &Value, data: &AppData, snap: &Snapshot) -> ImportPl
     for scope in Scope::ALL {
         let (mut added, mut merged) = (0, 0);
         for e in backup_vars(backup, scope) {
+            if super::registry::validate_name(&e.name).is_err()
+                || super::registry::validate_value(&e.value).is_err()
+            {
+                continue;
+            }
             if plan.disabled.get(scope).keys().any(|k| k.eq_ignore_ascii_case(&e.name)) {
                 continue;
             }
             match snap.find(scope, &e.name) {
                 None => {
-                    ops_mut(&mut plan, scope).push(EnvOp::set(e.name, e.value));
+                    ops_mut(&mut plan, scope).push(EnvOp::set_with_expand(e.name, e.value, e.expand));
                     added += 1;
                 }
                 Some(cur) => {
-                    let cur_entry = VarEntry { name: cur.name.clone(), value: cur.value.clone() };
+                    let cur_entry = VarEntry {
+                        name: cur.name.clone(),
+                        value: cur.value.clone(),
+                        expand: cur.expand.then_some(true),
+                    };
                     if !(is_path_entry(&cur_entry) || is_path_entry(&e)) {
                         continue;
                     }
                     let base = split_path_value(&cur.value);
                     let next = merge_paths(&base, &split_path_value(&e.value));
                     if next.len() != base.len() {
-                        ops_mut(&mut plan, scope).push(EnvOp::set(cur.name.clone(), next.join(";")));
+                        let expand = cur.expand.then_some(true).or(e.expand);
+                        ops_mut(&mut plan, scope).push(EnvOp::set_with_expand(
+                            cur.name.clone(),
+                            next.join(";"),
+                            expand,
+                        ));
                         merged += 1;
                     }
                 }
@@ -537,7 +579,7 @@ pub fn without_path_vars(v: &Value) -> Value {
                 arr.retain(|x| {
                     let name = x.get("name").and_then(Value::as_str).unwrap_or("");
                     let value = x.get("value").and_then(Value::as_str).unwrap_or("");
-                    !is_path_entry(&VarEntry { name: name.into(), value: value.into() })
+                    !is_path_entry(&VarEntry { name: name.into(), value: value.into(), expand: None })
                 });
             }
         }
@@ -556,6 +598,7 @@ mod tests {
         Snapshot {
             system: vec![rv("Path", r"C:\a;C:\b"), rv("JAVA_HOME", r"C:\jdk")],
             user: vec![rv("FOO", "1")],
+            ..Default::default()
         }
     }
 
@@ -584,6 +627,37 @@ mod tests {
         assert_eq!(p.system_ops, vec![EnvOp::set("PATH", r"C:\b;C:\c")]);
         assert_eq!(p.user_ops, vec![EnvOp::set("FOO", "9"), EnvOp::set("BAR", "b")]);
         assert!(p.disabled.user.contains_key("OLD"));
+    }
+
+    #[test]
+    fn overwrite_preserves_expand_skips_invalid_and_counts_deletes() {
+        let snap = Snapshot {
+            system: vec![RegVar { name: "EXP".into(), value: "plain".into(), expand: true }],
+            user: vec![RegVar { name: "TO_DISABLE".into(), value: "v".into(), expand: false }],
+            ..Default::default()
+        };
+        let exported = build_config(&AppData::default(), &snap);
+        assert_eq!(exported["env_vars"]["system_vars"][0]["expand"], true);
+
+        let incoming = json!({
+            "version": "1.2.0",
+            "disabled_vars": {"user": {"to_disable": {"value": "v", "disabledAt": 1}}},
+            "env_vars": {
+                "system_vars": [
+                    {"name": "EXP2", "value": "plain", "expand": true},
+                    {"name": "BAD=NAME", "value": "x"},
+                    {"name": " SPACE ", "value": "x"}
+                ],
+                "user_vars": []
+            }
+        });
+        let p = plan_import(ImportMode::Overwrite, &incoming, &AppData::default(), &snap);
+        assert_eq!(
+            p.system_ops,
+            vec![EnvOp::set_with_expand("EXP2", "plain", Some(true))]
+        );
+        assert_eq!(p.user_ops, vec![EnvOp::delete("TO_DISABLE")]);
+        assert!(p.summary.iter().any(|s| s.contains("删除 1") || s.contains("deleted: 1")));
     }
 
     #[test]

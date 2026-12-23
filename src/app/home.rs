@@ -11,15 +11,26 @@ use crate::app::ops::{Change, Effect};
 use crate::app::{Cmd, RsenvApp, ToastTone};
 use crate::core::diff::{PathDiffRow, PathStatus, diff_paths};
 use crate::core::env::Snapshot;
-use crate::core::model::{AltValue, DisabledVar, EnvOp, LayoutMode, Scope, now_ms};
-use crate::core::path_var::{PathKind, is_path_like, is_path_list_var, is_url, split_path_value};
-use crate::core::registry::validate_name;
+use crate::core::model::{AltValue, EnvOp, LayoutMode, Scope};
+use crate::core::path_var::{
+    PathKind, is_checkable_windows_path, is_path_like, is_path_list_var, is_url, split_path_value,
+};
+use crate::core::registry::{validate_name, validate_value};
 use crate::core::store::AppData;
 use crate::platform;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverwriteKind {
+    NameExists,
+    ExternalModified,
+}
 
 #[derive(Clone, Debug)]
 pub struct VarEditor {
     pub original: Option<String>,
+    /// 打开编辑抽屉时该变量在注册表中的基准值，用于检测并发外部修改
+    pub base_value: Option<String>,
+    pub base_disabled: bool,
     pub scope: Scope,
     pub name: String,
     pub value: String,
@@ -160,7 +171,7 @@ impl RsenvApp {
     pub(crate) fn run_global_check(&mut self) {
         let snap = &self.snap;
         let cache = &self.path_cache;
-        let check = logic::global_check(snap, |raw| cache.kind(snap, raw));
+        let check = logic::global_check(snap, |expanded| cache.kind_expanded(expanded));
         self.global_check = Some(GlobalCheckState { check });
         self.pending_effects.push(Effect::OpenDialog("global-check"));
     }
@@ -197,11 +208,13 @@ impl RsenvApp {
                 .path_edits
                 .entry(k.clone())
                 .or_insert_with(|| split_path_value(&original));
-            if !logic::path_dirty(items, &original) {
+            let base = self.path_bases.entry(k.clone()).or_insert_with(|| original.clone());
+            if !logic::path_dirty(items, base) {
                 let fresh = split_path_value(&original);
                 if *items != fresh {
                     *items = fresh;
                 }
+                *base = original.clone();
             }
             dirty = logic::path_dirty(items, &original);
         }
@@ -331,6 +344,7 @@ impl RsenvApp {
             }
             if cancel {
                 self.path_edits.remove(k);
+                self.path_bases.remove(k);
             }
             if diff {
                 self.open_path_diff(scope, &name, &original, single_disabled);
@@ -351,6 +365,9 @@ impl RsenvApp {
             return;
         };
         let key = (scope, v.name.clone());
+        self.path_bases
+            .entry(key.clone())
+            .or_insert_with(|| v.value.clone());
         let items = self
             .path_edits
             .entry(key.clone())
@@ -370,11 +387,13 @@ impl RsenvApp {
                 .path_edits
                 .entry(key.clone())
                 .or_insert_with(|| split_path_value(&original));
-            if !logic::path_dirty(items, &original) {
+            let base = self.path_bases.entry(key.clone()).or_insert_with(|| original.clone());
+            if !logic::path_dirty(items, base) {
                 let fresh = split_path_value(&original);
                 if *items != fresh {
                     *items = fresh;
                 }
+                *base = original.clone();
             }
         }
         let dirty = self
@@ -517,6 +536,7 @@ impl RsenvApp {
         }
         if cancel {
             self.path_edits.remove(&key);
+            self.path_bases.remove(&key);
         }
         if diff {
             self.open_path_diff(scope, &v.name, &original, v.disabled);
@@ -569,7 +589,7 @@ impl RsenvApp {
                         let kind = if raw.trim().is_empty() {
                             PathKind::Missing
                         } else {
-                            cache.kind(snap, &raw)
+                            cache.kind_for(snap, key.0, &raw)
                         };
                         match kind {
                             PathKind::Missing => {
@@ -639,7 +659,7 @@ impl RsenvApp {
                         .and_then(|v| v.get(i))
                         .cloned()
                         .unwrap_or_default();
-                    let expanded = PathCache::expand(snap, &raw);
+                    let expanded = PathCache::expand_for(snap, key.0, &raw);
                     if let Err(e) = platform::open_path(Path::new(&expanded)) {
                         self.toast(
                             ToastTone::Danger,
@@ -693,7 +713,11 @@ impl RsenvApp {
             missing = items
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| is_path_like(s) && cache.kind(snap, s) == PathKind::Missing)
+                .filter(|(_, s)| {
+                    let expanded = PathCache::expand_for(snap, scope, s);
+                    is_checkable_windows_path(&expanded)
+                        && cache.kind_expanded(&expanded) == PathKind::Missing
+                })
                 .map(|(i, s)| MissingItem {
                     index: i,
                     path: s.clone(),
@@ -758,13 +782,46 @@ impl RsenvApp {
             self.toast(ToastTone::Warning, crate::t!("home-path-empty-save"), None);
             return;
         }
-        let disabled = self
-            .data
-            .disabled
-            .get(scope)
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case(name));
-        self.submit_path_value(scope, name, disabled, joined, true);
+        let disabled = self.snap.find(scope, name).is_none()
+            && self
+                .data
+                .disabled
+                .get(scope)
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case(name));
+        self.try_submit_path_value(scope, name, disabled, joined, true);
+    }
+
+    fn path_changed_externally(&self, scope: Scope, name: &str, disabled: bool) -> bool {
+        if disabled {
+            return false;
+        }
+        let key = (scope, name.to_string());
+        let Some(base) = self.path_bases.get(&key) else {
+            return false;
+        };
+        let current = self
+            .snap
+            .find(scope, name)
+            .map(|v| v.value.as_str())
+            .unwrap_or("");
+        current != base.as_str()
+    }
+
+    fn try_submit_path_value(
+        &mut self,
+        scope: Scope,
+        name: &str,
+        disabled: bool,
+        value: String,
+        clear_edit: bool,
+    ) -> bool {
+        if self.path_changed_externally(scope, name, disabled) {
+            self.pending_path_conflict = Some((scope, name.to_string(), disabled, value));
+            self.pending_effects.push(Effect::OpenDialog("path-external-conflict"));
+            return false;
+        }
+        self.submit_path_value(scope, name, disabled, value, clear_edit)
     }
 
     fn submit_path_value(
@@ -786,16 +843,15 @@ impl RsenvApp {
             let n = name.clone();
             let val = value.clone();
             change = change.update(move |d| {
-                d.disabled.get_mut(scope).insert(
-                    n.clone(),
-                    DisabledVar {
-                        value: val,
-                        disabled_at: now_ms(),
-                    },
-                );
+                logic::set_disabled(d, scope, &n, val);
             });
         } else {
-            change = change.ops(scope, vec![EnvOp::set(name.clone(), value)]);
+            let expand = self
+                .snap
+                .find(scope, &name)
+                .filter(|r| r.expand)
+                .map(|_| true);
+            change = change.ops(scope, vec![EnvOp::set_with_expand(name.clone(), value, expand)]);
         }
         if clear_edit {
             change = change.effect(Effect::ClearPathEdit(scope, name));
@@ -1180,7 +1236,7 @@ impl RsenvApp {
                 let result = if is_url(&v.value) {
                     platform::open_url(&v.value)
                 } else {
-                    let expanded = PathCache::expand(&self.snap, &v.value);
+                    let expanded = PathCache::expand_for(&self.snap, v.scope, &v.value);
                     platform::open_path(Path::new(&expanded))
                 };
                 if let Err(e) = result {
@@ -1199,6 +1255,8 @@ impl RsenvApp {
     pub(crate) fn open_new_editor(&mut self, scope: Scope) {
         self.var_editor = Some(VarEditor {
             original: None,
+            base_value: None,
+            base_disabled: false,
             scope,
             name: String::new(),
             value: String::new(),
@@ -1219,6 +1277,8 @@ impl RsenvApp {
         }
         self.var_editor = Some(VarEditor {
             original: Some(v.name.clone()),
+            base_value: (!v.disabled).then(|| v.value.clone()),
+            base_disabled: v.disabled,
             scope: v.scope,
             name: v.name.clone(),
             value: v.value.clone(),
@@ -1479,34 +1539,62 @@ impl RsenvApp {
         let mut do_save = false;
         if save {
             let name = ed.name.trim().to_string();
+            let target_is_different = ed
+                .original
+                .as_ref()
+                .is_none_or(|o| !o.eq_ignore_ascii_case(&name));
+            let target_exists = self.snap.has_any_reg_value(ed.scope, &name)
+                || self
+                    .data
+                    .disabled
+                    .get(ed.scope)
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case(&name));
+            let external_modified = !target_is_different
+                && !ed.base_disabled
+                && ed.base_value.as_deref()
+                    != self.snap.find(ed.scope, &name).map(|v| v.value.as_str());
             if name.is_empty() || ed.value.is_empty() {
                 let msg = crate::t!("home-incomplete");
                 ed.error = Some(msg.into());
                 self.toast(ToastTone::Warning, msg, None);
-            } else if let Err(e) = validate_name(&name) {
+            } else if let Err(e) = validate_name(&name).and_then(|()| validate_value(&ed.value)) {
                 ed.error = Some(format!("{e:#}"));
-            } else if ed.original.is_none() && self.snap.find(ed.scope, &name).is_some() {
-                self.pending_overwrite = true;
+            } else if target_is_different && target_exists {
+                self.pending_overwrite = Some(OverwriteKind::NameExists);
+                self.pending_effects.push(Effect::OpenDialog("overwrite-var"));
+            } else if external_modified {
+                self.pending_overwrite = Some(OverwriteKind::ExternalModified);
                 self.pending_effects.push(Effect::OpenDialog("overwrite-var"));
             } else {
                 ed.error = None;
                 do_save = true;
             }
         }
-        if self.pending_overwrite {
+        if let Some(kind) = self.pending_overwrite {
             let name = ed.name.trim().to_string();
+            let (title, desc) = match kind {
+                OverwriteKind::NameExists => (
+                    crate::t!("home-var-exists"),
+                    crate::t!("home-var-exists-desc", name = name),
+                ),
+                OverwriteKind::ExternalModified => (
+                    crate::t!("home-var-changed-externally"),
+                    crate::t!("home-var-changed-externally-desc", name = name),
+                ),
+            };
             let confirmed = ui
-                .alert_dialog("overwrite-var", crate::t!("home-var-exists"))
-                .description(crate::t!("home-var-exists-desc", name = name))
+                .alert_dialog("overwrite-var", title)
+                .description(desc)
                 .confirm(crate::t!("home-overwrite"))
                 .cancel(crate::t!("home-cancel"))
                 .confirmed();
             if confirmed {
-                self.pending_overwrite = false;
+                self.pending_overwrite = None;
                 ed.error = None;
                 do_save = true;
             } else if ui.dialog_dismissed("overwrite-var") {
-                self.pending_overwrite = false;
+                self.pending_overwrite = None;
             }
         }
         if do_save {
@@ -1587,6 +1675,12 @@ impl RsenvApp {
             (false, true) => crate::t!("home-var-added", name = &name),
             (false, false) => crate::t!("home-var-added-disabled", name = &name),
         };
+        let orig_expand = original
+            .as_ref()
+            .and_then(|o| self.snap.find(scope, o))
+            .or_else(|| self.snap.find(scope, &name))
+            .filter(|r| r.expand)
+            .map(|_| true);
         let mut ops: Vec<EnvOp> = Vec::new();
         if renamed {
             if let Some(old) = &original {
@@ -1596,9 +1690,11 @@ impl RsenvApp {
             }
         }
         if enabled {
-            ops.push(EnvOp::set(name.clone(), value.clone()));
+            ops.push(EnvOp::set_with_expand(name.clone(), value.clone(), orig_expand));
         } else if let Some(cur) = self.snap.find(scope, &name) {
-            ops.push(EnvOp::delete(cur.name.clone()));
+            if !ops.iter().any(|op| matches!(op, EnvOp::Delete { name: n } if n.eq_ignore_ascii_case(&cur.name))) {
+                ops.push(EnvOp::delete(cur.name.clone()));
+            }
         }
         let mut change = Change::new(msg).effect(Effect::CloseDialog("var-editor"));
         if !ops.is_empty() {
@@ -1617,13 +1713,7 @@ impl RsenvApp {
             if enabled {
                 logic::remove_disabled(data, scope, &n2);
             } else {
-                data.disabled.get_mut(scope).insert(
-                    n2.clone(),
-                    DisabledVar {
-                        value: v2.clone(),
-                        disabled_at: now_ms(),
-                    },
-                );
+                logic::set_disabled(data, scope, &n2, v2);
             }
         });
         self.submit(change);
@@ -1650,7 +1740,7 @@ impl RsenvApp {
         if keep {
             self.var_editor = Some(ed);
         } else {
-            self.pending_overwrite = false;
+            self.pending_overwrite = None;
         }
     }
 
@@ -1674,6 +1764,27 @@ impl RsenvApp {
                 self.pending_delete = None;
             } else if !ui.is_dialog_open("delete-var") && !self.pending_open("delete-var") {
                 self.pending_delete = None;
+            }
+        }
+
+        if let Some((scope, name, disabled, value)) = self.pending_path_conflict.clone() {
+            let confirmed = ui
+                .alert_dialog(
+                    "path-external-conflict",
+                    crate::t!("home-path-changed-externally"),
+                )
+                .description(crate::t!("home-path-changed-externally-desc", name = &name))
+                .confirm(crate::t!("home-overwrite"))
+                .cancel(crate::t!("home-cancel"))
+                .confirmed();
+            if confirmed {
+                self.pending_path_conflict = None;
+                self.submit_path_value(scope, &name, disabled, value, true);
+            } else if ui.dialog_dismissed("path-external-conflict")
+                || (!ui.is_dialog_open("path-external-conflict")
+                    && !self.pending_open("path-external-conflict"))
+            {
+                self.pending_path_conflict = None;
             }
         }
 
@@ -1844,7 +1955,8 @@ impl RsenvApp {
             if value.is_empty() {
                 self.toast(ToastTone::Warning, crate::t!("home-path-empty-save"), None);
                 close = true;
-            } else if self.submit_path_value(st.scope, &st.name, st.disabled, value, true) {
+            } else {
+                self.try_submit_path_value(st.scope, &st.name, st.disabled, value, true);
                 close = true;
             }
         } else if cancel || dismissed {
@@ -1907,7 +2019,7 @@ impl RsenvApp {
                                         CheckItem::Var { name, value } => {
                                             format!("[{}] {} = {}", c.scope.label(), name, value)
                                         }
-                                        CheckItem::PathItem { name, item } => {
+                                        CheckItem::PathItem { name, item, .. } => {
                                             format!("[{}] {}: {}", c.scope.label(), name, item)
                                         }
                                     };

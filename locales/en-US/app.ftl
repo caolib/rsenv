@@ -5,6 +5,7 @@ app-refreshed = Refreshed
 app-gate-readonly-toast = Complete the first backup first
 app-busy = Busy with another operation
 app-auto-backup-no-folder = No export folder; auto backup skipped
+app-auto-backup-skipped-reload = Skipped auto backup because reloading variables failed
 app-backup-read-failed = Failed to read backup file
 app-op-cancelled = Cancelled
 app-op-cancelled-desc = UAC authorization denied; nothing changed

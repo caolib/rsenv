@@ -27,6 +27,7 @@ core-import-settings-overwritten = 设置已覆盖
 core-import-alternatives-overwritten = 备用值已覆盖
 core-import-groups = 变量组 { $n } 个
 core-import-vars-written = { $scope }变量写入 { $n } 个
+core-import-vars-deleted = { $scope }变量删除 { $n } 个
 core-import-vars-added = { $scope }变量新增 { $added } 个，Path 合并 { $merged } 个
 core-import-summary = 备用值 +{ $alts }，禁用变量 +{ $disabled }，变量组 +{ $groups }
 
@@ -46,10 +47,13 @@ core-helper-parse-failed = 解析操作文件失败：{ $error }
 core-reg-open-failed = 打开{ $scope }环境变量注册表失败
 core-reg-enum-failed = 枚举{ $scope }环境变量失败
 core-var-name-empty = 变量名不能为空
-core-var-name-invalid = 变量名不能包含 '=' 或空字符
+core-var-name-whitespace = 变量名首尾不能包含空白字符
+core-var-name-invalid = 变量名不能包含 '='、空字符或控制字符
 core-var-name-too-long = 变量名过长
+core-var-value-invalid = 变量值不能包含空字符
 core-reg-permission-denied = 权限不足：无法写入{ $scope }环境变量
 core-reg-write-failed = 写入{ $scope }环境变量失败：{ $error }
+core-reg-rollback-failed = 写入失败且回滚未完全成功：{ $error }
 
 core-update-parse-failed = 解析更新信息失败：{ $error }
 core-update-invalid-version = 版本号无效：{ $version }

@@ -39,6 +39,30 @@ enum GroupAct {
     ApplyScheme(String),
 }
 
+/// 不区分大小写从方案中读取变量值。
+pub(crate) fn scheme_value<'a>(s: &'a Scheme, var: &str) -> Option<&'a str> {
+    if let Some(v) = s.values.get(var) {
+        return Some(v.as_str());
+    }
+    s.values
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(var))
+        .map(|(_, v)| v.as_str())
+}
+
+/// 仅保留仍属于 `g.variables` 的方案键值对，并将键名与 `g.variables` 对齐。
+pub(crate) fn prune_group_schemes(g: &mut Group) {
+    for s in &mut g.schemes {
+        let mut cleaned = BTreeMap::new();
+        for var in &g.variables {
+            if let Some(val) = scheme_value(s, var) {
+                cleaned.insert(var.clone(), val.to_string());
+            }
+        }
+        s.values = cleaned;
+    }
+}
+
 impl RsenvApp {
     pub(crate) fn groups_page(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
@@ -179,7 +203,13 @@ impl RsenvApp {
                                             ui.badge(crate::t!("groups-active")).success();
                                         }
                                         ui.text(&s.name).font_medium();
-                                        let n = s.values.values().filter(|v| !v.is_empty()).count();
+                                        let n = g
+                                            .variables
+                                            .iter()
+                                            .filter(|v| {
+                                                scheme_value(s, v).is_some_and(|val| !val.is_empty())
+                                            })
+                                            .count();
                                         ui.text(crate::t!("groups-var-count", count = n)).text_sm().muted();
                                         ui.spacer();
                                         if ui
@@ -254,39 +284,61 @@ impl RsenvApp {
             }
             GroupAct::ApplyScheme(id) => {
                 if let Some(s) = g.schemes.iter().find(|s| s.id == id) {
-                    self.apply_scheme(g, s);
+                    self.apply_scheme(g, s, false);
                 }
             }
         }
     }
 
-    fn apply_scheme(&mut self, g: &Group, s: &Scheme) {
+    fn apply_scheme(&mut self, g: &Group, s: &Scheme, save_scheme: bool) -> bool {
         let mut ops: Vec<EnvOp> = Vec::new();
         let mut names: Vec<String> = Vec::new();
-        for (k, v) in &s.values {
-            if v.is_empty() {
+        for var in &g.variables {
+            let Some(val) = scheme_value(s, var).filter(|v| !v.is_empty()) else {
                 continue;
+            };
+            if let Err(e) = crate::core::registry::validate_name(var)
+                .and_then(|()| crate::core::registry::validate_value(val))
+            {
+                self.toast(ToastTone::Danger, crate::t!("app-op-failed"), Some(format!("{e:#}")));
+                return false;
             }
-            ops.push(EnvOp::set(k.clone(), v.clone()));
-            names.push(k.clone());
+            let expand = self
+                .snap
+                .find(g.scope, var)
+                .filter(|r| r.expand)
+                .map(|_| true);
+            ops.push(EnvOp::set_with_expand(var.clone(), val.to_string(), expand));
+            names.push(var.clone());
         }
         let gid = g.id.clone();
         let sid = s.id.clone();
         let scope = g.scope;
+        let updated_scheme = save_scheme.then(|| s.clone());
         let msg = crate::t!("groups-switched", group = g.name.as_str(), scheme = s.name.as_str());
         let mut change = Change::new(msg);
+        if save_scheme {
+            change = change.effect(Effect::CloseDialog("scheme-sheet"));
+        }
         if !ops.is_empty() {
             change = change.ops(scope, ops);
         }
         change = change.update(move |data| {
             if let Some(target) = data.groups.iter_mut().find(|x| x.id == gid) {
+                if let Some(sc) = updated_scheme {
+                    if let Some(existing) = target.schemes.iter_mut().find(|x| x.id == sc.id) {
+                        *existing = sc;
+                    } else {
+                        target.schemes.push(sc);
+                    }
+                }
                 target.active_scheme_id = Some(sid.clone());
             }
             for n in &names {
                 logic::remove_disabled(data, scope, n);
             }
         });
-        self.submit(change);
+        self.submit(change)
     }
 
     pub(crate) fn open_new_group(&mut self) {
@@ -336,7 +388,7 @@ impl RsenvApp {
         let values = g
             .variables
             .iter()
-            .map(|v| (v.clone(), s.values.get(v).cloned().unwrap_or_default()))
+            .map(|v| (v.clone(), scheme_value(s, v).unwrap_or_default().to_string()))
             .collect();
         self.scheme_draft = Some(SchemeDraft {
             group_id: g.id.clone(),
@@ -505,9 +557,15 @@ impl RsenvApp {
                 dr.error = None;
                 if let Some(id) = &dr.id {
                     if let Some(g) = self.data.groups.iter_mut().find(|g| &g.id == id) {
+                        let scope_changed = g.scope != dr.scope;
                         g.name = name.clone();
                         g.scope = dr.scope;
                         g.variables = dr.variables.clone();
+                        if scope_changed {
+                            g.active_scheme_id = None;
+                        }
+                        // 清理各方案中已从变量组移除的幽灵变量，避免切换方案时仍被静默写入
+                        prune_group_schemes(g);
                     }
                 } else {
                     self.data.groups.push(Group {
@@ -535,10 +593,15 @@ impl RsenvApp {
         if n.is_empty() {
             return;
         }
+        if let Err(e) = crate::core::registry::validate_name(&n) {
+            dr.error = Some(format!("{e:#}"));
+            return;
+        }
         if dr.variables.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
             self.toast(ToastTone::Warning, crate::t!("groups-var-exists"), Some(n));
             return;
         }
+        dr.error = None;
         dr.variables.push(n);
         dr.var_input.clear();
     }
@@ -659,30 +722,24 @@ impl RsenvApp {
                     id
                 }
             };
-            if let Some(g) = self.data.groups.iter_mut().find(|g| g.id == gid) {
-                if let Some(s) = g.schemes.iter_mut().find(|s| s.id == saved_id) {
-                    s.name = name.clone();
-                    s.values = values.clone();
-                } else {
-                    g.schemes.push(Scheme {
-                        id: saved_id.clone(),
-                        name: name.clone(),
-                        values: values.clone(),
-                    });
-                }
-            }
-            self.save_store();
-            ui.close_dialog("scheme-sheet");
+            let scheme = Scheme {
+                id: saved_id.clone(),
+                name: name.clone(),
+                values: values.clone(),
+            };
             if was_active {
-                self.apply_scheme(
-                    group,
-                    &Scheme {
-                        id: saved_id,
-                        name: name.clone(),
-                        values,
-                    },
-                );
+                // 已激活方案仅在注册表写入成功后才落盘，避免 UAC 取消或写入失败时本地与注册表分裂
+                self.apply_scheme(group, &scheme, true);
             } else {
+                if let Some(g) = self.data.groups.iter_mut().find(|g| g.id == gid) {
+                    if let Some(s) = g.schemes.iter_mut().find(|s| s.id == saved_id) {
+                        *s = scheme;
+                    } else {
+                        g.schemes.push(scheme);
+                    }
+                }
+                self.save_store();
+                ui.close_dialog("scheme-sheet");
                 self.toast(
                     ToastTone::Success,
                     crate::t!("groups-scheme-saved", name = name.as_str()),
@@ -793,5 +850,36 @@ impl RsenvApp {
                 self.pending_delete_scheme = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_removes_ghost_vars_and_normalizes_case() {
+        let mut g = Group {
+            id: "g1".into(),
+            name: "Dev".into(),
+            scope: Scope::User,
+            variables: vec!["JAVA_HOME".into()],
+            schemes: vec![Scheme {
+                id: "s1".into(),
+                name: "JDK21".into(),
+                values: [
+                    ("java_home".into(), r"C:\jdk21".into()),
+                    ("REMOVED_VAR".into(), "ghost".into()),
+                ]
+                .into_iter()
+                .collect(),
+            }],
+            active_scheme_id: Some("s1".into()),
+        };
+        assert_eq!(scheme_value(&g.schemes[0], "JAVA_HOME"), Some(r"C:\jdk21"));
+        prune_group_schemes(&mut g);
+        assert_eq!(g.schemes[0].values.len(), 1);
+        assert_eq!(g.schemes[0].values.get("JAVA_HOME").map(String::as_str), Some(r"C:\jdk21"));
+        assert!(!g.schemes[0].values.contains_key("REMOVED_VAR"));
     }
 }

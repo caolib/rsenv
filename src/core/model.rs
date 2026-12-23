@@ -40,14 +40,24 @@ impl Scope {
 pub struct VarEntry {
     pub name: String,
     pub value: String,
+    /// REG_EXPAND_SZ 标记；旧备份缺省为 None，由写入规则推断。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expand: Option<bool>,
 }
 
 /// 注册表写操作。提权 helper 通过 JSON 接收。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum EnvOp {
-    Set { name: String, value: String },
-    Delete { name: String },
+    Set {
+        name: String,
+        value: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expand: Option<bool>,
+    },
+    Delete {
+        name: String,
+    },
 }
 
 impl EnvOp {
@@ -55,6 +65,19 @@ impl EnvOp {
         EnvOp::Set {
             name: name.into(),
             value: value.into(),
+            expand: None,
+        }
+    }
+
+    pub fn set_with_expand(
+        name: impl Into<String>,
+        value: impl Into<String>,
+        expand: Option<bool>,
+    ) -> EnvOp {
+        EnvOp::Set {
+            name: name.into(),
+            value: value.into(),
+            expand,
         }
     }
 

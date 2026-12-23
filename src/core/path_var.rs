@@ -5,17 +5,65 @@
 
 use std::path::Path;
 
+fn has_bad_path_chars(s: &str) -> bool {
+    s.contains('=')
+        || s.chars()
+            .any(|c| c.is_control() || matches!(c, '<' | '>' | '|' | '*' | '?'))
+}
+
+fn is_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+fn is_unc_path(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix(r"\\") else {
+        return false;
+    };
+    match rest.find('\\') {
+        Some(i) => i > 0 && i + 1 < rest.len(),
+        None => false,
+    }
+}
+
+fn is_env_ref_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '(' | ')')
+}
+
+/// 是否包含合法的 `%VAR%` 环境变量引用（排除单 `%`、含空格或标点的伪匹配）。
+pub fn has_env_ref(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if let Some(rel) = s[i + 1..].find('%') {
+                let name = &s[i + 1..i + 1 + rel];
+                if !name.is_empty() && name.chars().all(is_env_ref_name_char) {
+                    return true;
+                }
+                i += 1 + rel;
+                continue;
+            }
+            break;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// 是否看起来像文件系统路径（盘符、UNC、含斜杠、含 `%VAR%`）。
+/// 排除含 `=`（连接串/命令行键值）及非法路径字符的文本。
 pub fn is_path_like(text: &str) -> bool {
     let t = text.trim();
     if t.is_empty() {
         return false;
     }
-    let s = t.strip_prefix("file:").unwrap_or(t);
-    let b = s.as_bytes();
-    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/');
-    drive
-        || s.starts_with(r"\\")
+    let s = t.strip_prefix("file:").unwrap_or(t).trim_matches('"');
+    if s.is_empty() || has_bad_path_chars(s) {
+        return false;
+    }
+    is_drive_path(s)
+        || is_unc_path(s)
         || s.contains('\\')
         || s.starts_with('/')
         || s.starts_with("./")
@@ -24,12 +72,14 @@ pub fn is_path_like(text: &str) -> bool {
         || has_env_ref(s)
 }
 
-fn has_env_ref(s: &str) -> bool {
-    let mut parts = s.split('%');
-    parts.next();
-    // `%X%`：至少两个 `%` 且中间非空
-    let rest: Vec<&str> = parts.collect();
-    rest.len() >= 2 && rest[..rest.len() - 1].iter().any(|p| !p.is_empty())
+/// 展开后的文本是否为可安全用于文件系统存在性检测的 Windows 绝对路径。
+/// 排除相对路径、POSIX 风格路径、未展开的 `%VAR%`、连接串及非法字符。
+pub fn is_checkable_windows_path(expanded: &str) -> bool {
+    let s = expanded.trim().trim_matches('"');
+    if s.is_empty() || has_bad_path_chars(s) || has_env_ref(s) {
+        return false;
+    }
+    is_drive_path(s) || is_unc_path(s)
 }
 
 /// 按 `;` 拆分，去空白，去空项。
@@ -180,6 +230,22 @@ mod tests {
         assert!(!is_path_like("group/small"));
         assert!(!is_path_like("hello"));
         assert!(!is_path_like("100%"));
+        assert!(!is_path_like("50% - 80%"));
+        assert!(!is_path_like(r"Server=host\inst"));
+    }
+
+    #[test]
+    fn checkable_windows_path() {
+        assert!(is_checkable_windows_path(r"C:\Windows\System32"));
+        assert!(is_checkable_windows_path("D:/tools"));
+        assert!(is_checkable_windows_path(r"\\server\share"));
+        assert!(!is_checkable_windows_path("./bin"));
+        assert!(!is_checkable_windows_path("../bin"));
+        assert!(!is_checkable_windows_path("~/.config"));
+        assert!(!is_checkable_windows_path("/usr/bin"));
+        assert!(!is_checkable_windows_path(r"DOMAIN\user"));
+        assert!(!is_checkable_windows_path(r"%UNKNOWN_VAR%\bin"));
+        assert!(!is_checkable_windows_path(r"Server=C:\a"));
     }
 
     #[test]
@@ -192,6 +258,7 @@ mod tests {
         assert!(!is_path_list_var("Path", r"C:\a"));
         assert!(!is_path_list_var("Path", r"C:\a;"));
         assert!(!is_path_list_var("FOO", "a;b"));
+        assert!(!is_path_list_var("DB_CONN", r"Server=host\inst;Database=app;Uid=sa"));
     }
 
     #[test]

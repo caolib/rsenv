@@ -5,6 +5,7 @@ app-refreshed = 已刷新
 app-gate-readonly-toast = 请先完成首次备份
 app-busy = 请稍候，正在执行其他操作
 app-auto-backup-no-folder = 未设置导出位置，已跳过自动备份
+app-auto-backup-skipped-reload = 重读环境变量失败，已跳过本次自动备份
 app-backup-read-failed = 无法读取备份文件
 app-op-cancelled = 操作已取消
 app-op-cancelled-desc = UAC 授权被拒绝，未修改环境变量

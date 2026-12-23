@@ -27,6 +27,7 @@ core-import-settings-overwritten = Settings overwritten
 core-import-alternatives-overwritten = Alternatives overwritten
 core-import-groups = Groups: { $n }
 core-import-vars-written = { $scope } variables written: { $n }
+core-import-vars-deleted = { $scope } variables deleted: { $n }
 core-import-vars-added = { $scope } variables added: { $added }, paths merged: { $merged }
 core-import-summary = Alternatives +{ $alts }, disabled vars +{ $disabled }, groups +{ $groups }
 
@@ -46,10 +47,13 @@ core-helper-parse-failed = Couldn't parse operation file: { $error }
 core-reg-open-failed = Couldn't open the { $scope } environment registry key
 core-reg-enum-failed = Couldn't enumerate { $scope } environment variables
 core-var-name-empty = Variable name can't be empty
-core-var-name-invalid = Variable name can't contain '=' or null characters
+core-var-name-whitespace = Variable name can't have leading or trailing spaces
+core-var-name-invalid = Variable name can't contain '=', null, or control characters
 core-var-name-too-long = Variable name is too long
+core-var-value-invalid = Variable value can't contain null characters
 core-reg-permission-denied = Permission denied: can't write { $scope } environment variables
 core-reg-write-failed = Couldn't write { $scope } environment variables: { $error }
+core-reg-rollback-failed = Write failed and rollback was incomplete: { $error }
 
 core-update-parse-failed = Couldn't parse update info: { $error }
 core-update-invalid-version = Invalid version: { $version }

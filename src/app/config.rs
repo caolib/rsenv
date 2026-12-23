@@ -858,7 +858,7 @@ impl RsenvApp {
                 let mut op_lines: Vec<String> = Vec::new();
                 for op in &plan.system_ops {
                     op_lines.push(match op {
-                        crate::core::model::EnvOp::Set { name, value } => {
+                        crate::core::model::EnvOp::Set { name, value, .. } => {
                             crate::t!("config-op-system-set", name = name, value = value)
                         }
                         crate::core::model::EnvOp::Delete { name } => {
@@ -868,7 +868,7 @@ impl RsenvApp {
                 }
                 for op in &plan.user_ops {
                     op_lines.push(match op {
-                        crate::core::model::EnvOp::Set { name, value } => {
+                        crate::core::model::EnvOp::Set { name, value, .. } => {
                             crate::t!("config-op-user-set", name = name, value = value)
                         }
                         crate::core::model::EnvOp::Delete { name } => {

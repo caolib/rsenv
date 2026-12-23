@@ -4,9 +4,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::core::env::Snapshot;
-use crate::core::model::{AltValue, EnvOp, MAX_ALTERNATIVES, Scope, now_ms};
+use crate::core::model::{AltValue, DisabledVar, EnvOp, MAX_ALTERNATIVES, Scope, now_ms};
 use crate::core::path_var::{
-    PathKind, clean_path, is_path_like, is_path_list_var, is_url, path_kind, split_path_value,
+    PathKind, clean_path, is_checkable_windows_path, is_path_list_var, is_url, path_kind,
+    split_path_value,
 };
 use crate::core::store::AppData;
 
@@ -21,13 +22,13 @@ pub struct VarView {
     pub is_path: bool,
 }
 
-/// 合并注册表变量与禁用变量；同名以禁用为准。排序：启用在前（按名称），禁用按禁用时间。
+/// 合并注册表变量与禁用变量；注册表实际存在的变量始终优先展示（避免外部重建后被本地禁用记录遮蔽）。
+/// 排序：启用在前（按名称），禁用在后（按禁用时间）。
 pub fn merged_vars(snap: &Snapshot, data: &AppData, scope: Scope) -> Vec<VarView> {
     let disabled = data.disabled.get(scope);
     let mut out: Vec<VarView> = snap
         .vars(scope)
         .iter()
-        .filter(|v| !disabled.keys().any(|k| k.eq_ignore_ascii_case(&v.name)))
         .map(|v| VarView {
             scope,
             name: v.name.clone(),
@@ -37,14 +38,19 @@ pub fn merged_vars(snap: &Snapshot, data: &AppData, scope: Scope) -> Vec<VarView
             is_path: is_path_list_var(&v.name, &v.value),
         })
         .collect();
-    out.extend(disabled.iter().map(|(name, d)| VarView {
-        scope,
-        name: name.clone(),
-        value: d.value.clone(),
-        disabled: true,
-        disabled_at: d.disabled_at,
-        is_path: is_path_list_var(name, &d.value),
-    }));
+    out.extend(
+        disabled
+            .iter()
+            .filter(|(name, _)| snap.find(scope, name).is_none())
+            .map(|(name, d)| VarView {
+                scope,
+                name: name.clone(),
+                value: d.value.clone(),
+                disabled: true,
+                disabled_at: d.disabled_at,
+                is_path: is_path_list_var(name, &d.value),
+            }),
+    );
     out.sort_by(|a, b| {
         a.disabled
             .cmp(&b.disabled)
@@ -145,22 +151,26 @@ impl PathCache {
         self.0.borrow_mut().clear();
     }
 
-    /// 展开 `%VAR%` 后的路径文本。
-    pub fn expand(snap: &Snapshot, raw: &str) -> String {
-        snap.expand(clean_path(raw))
+    /// 展开 `%VAR%` 后的路径文本（按作用域区分）。
+    pub fn expand_for(snap: &Snapshot, scope: Scope, raw: &str) -> String {
+        snap.expand_for(scope, clean_path(raw))
     }
 
-    pub fn kind(&self, snap: &Snapshot, raw: &str) -> PathKind {
-        let expanded = Self::expand(snap, raw);
+    pub fn kind_expanded(&self, expanded: &str) -> PathKind {
         if expanded.trim().is_empty() {
             return PathKind::Missing;
         }
-        if let Some(k) = self.0.borrow().get(&expanded) {
+        if let Some(k) = self.0.borrow().get(expanded) {
             return *k;
         }
-        let k = path_kind(&expanded);
-        self.0.borrow_mut().insert(expanded, k);
+        let k = path_kind(expanded);
+        self.0.borrow_mut().insert(expanded.to_string(), k);
         k
+    }
+
+    pub fn kind_for(&self, snap: &Snapshot, scope: Scope, raw: &str) -> PathKind {
+        let expanded = Self::expand_for(snap, scope, raw);
+        self.kind_expanded(&expanded)
     }
 }
 
@@ -168,8 +178,8 @@ impl PathCache {
 pub enum CheckItem {
     /// 值本身是一个路径的普通变量
     Var { name: String, value: String },
-    /// Path 类变量中的一项
-    PathItem { name: String, item: String },
+    /// Path 类变量中的一项（记录原始列表下标，避免同名重复项被连带误删）
+    PathItem { name: String, index: usize, item: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,31 +196,41 @@ pub struct GlobalCheck {
     pub missing: Vec<Candidate>,
 }
 
-/// 检测两个作用域中所有像路径的值（不含禁用变量）。
+/// 检测两个作用域中可确定判定的 Windows 绝对路径（不含禁用变量）。
+/// - 跳过相对路径、POSIX 路径、连接串、含未展开 `%VAR%` 的值，避免误报；
+/// - 整变量删除（`CheckItem::Var`）默认不勾选，防止误删整个环境变量。
 pub fn global_check(snap: &Snapshot, kind: impl Fn(&str) -> PathKind) -> GlobalCheck {
     let mut out = GlobalCheck::default();
     for scope in Scope::ALL {
         for v in snap.vars(scope) {
             if is_path_list_var(&v.name, &v.value) {
-                for item in split_path_value(&v.value).into_iter().filter(|s| is_path_like(s)) {
+                for (index, item) in split_path_value(&v.value).into_iter().enumerate() {
+                    let expanded = PathCache::expand_for(snap, scope, &item);
+                    if !is_checkable_windows_path(&expanded) {
+                        continue;
+                    }
                     out.total += 1;
-                    if kind(&item) == PathKind::Missing {
+                    if kind(&expanded) == PathKind::Missing {
                         out.missing.push(Candidate {
                             scope,
-                            item: CheckItem::PathItem { name: v.name.clone(), item },
+                            item: CheckItem::PathItem { name: v.name.clone(), index, item },
                             selected: true,
                         });
                     } else {
                         out.exist += 1;
                     }
                 }
-            } else if is_path_like(&v.value) && !is_url(&v.value) {
+            } else if !is_url(&v.value) {
+                let expanded = PathCache::expand_for(snap, scope, &v.value);
+                if !is_checkable_windows_path(&expanded) {
+                    continue;
+                }
                 out.total += 1;
-                if kind(&v.value) == PathKind::Missing {
+                if kind(&expanded) == PathKind::Missing {
                     out.missing.push(Candidate {
                         scope,
                         item: CheckItem::Var { name: v.name.clone(), value: v.value.clone() },
-                        selected: true,
+                        selected: false,
                     });
                 } else {
                     out.exist += 1;
@@ -236,29 +256,45 @@ pub fn removal_ops(snap: &Snapshot, list: &[Candidate]) -> Removal {
     let mut out = Removal::default();
     for scope in Scope::ALL {
         let mut ops = Vec::new();
-        let mut per_var: Vec<(String, Vec<String>)> = Vec::new();
+        let mut per_var: Vec<(String, Vec<(usize, String)>)> = Vec::new();
         for c in list.iter().filter(|c| c.selected && c.scope == scope) {
             match &c.item {
                 CheckItem::Var { name, .. } => {
                     ops.push(EnvOp::delete(name.clone()));
                     out.vars += 1;
                 }
-                CheckItem::PathItem { name, item } => match per_var.iter_mut().find(|(n, _)| n == name) {
-                    Some((_, items)) => items.push(item.clone()),
-                    None => per_var.push((name.clone(), vec![item.clone()])),
-                },
+                CheckItem::PathItem { name, index, item } => {
+                    match per_var.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+                        Some((_, items)) => items.push((*index, item.clone())),
+                        None => per_var.push((name.clone(), vec![(*index, item.clone())])),
+                    }
+                }
             }
         }
         for (name, remove) in per_var {
             let Some(cur) = snap.find(scope, &name) else { continue };
             let before = split_path_value(&cur.value);
-            let keep: Vec<String> = before.iter().filter(|s| !remove.contains(s)).cloned().collect();
+            let mut keep = Vec::with_capacity(before.len());
+            for (i, s) in before.iter().enumerate() {
+                let matched = remove.iter().any(|(idx, val)| *idx == i && val == s);
+                if !matched {
+                    keep.push(s.clone());
+                }
+            }
             if keep.is_empty() {
                 out.skipped.push(name);
                 continue;
             }
-            out.items += before.len() - keep.len();
-            ops.push(EnvOp::set(cur.name.clone(), keep.join(";")));
+            let removed_count = before.len() - keep.len();
+            if removed_count == 0 {
+                continue;
+            }
+            out.items += removed_count;
+            ops.push(EnvOp::set_with_expand(
+                cur.name.clone(),
+                keep.join(";"),
+                cur.expand.then_some(true),
+            ));
         }
         match scope {
             Scope::System => out.system = ops,
@@ -321,12 +357,22 @@ pub fn parse_kv(s: &str) -> Option<(String, String)> {
 
 // ------------------------------------------------------------ 备用值
 
+fn find_alt_key(map: &std::collections::BTreeMap<String, Vec<AltValue>>, name: &str) -> Option<String> {
+    let target = name.trim();
+    if map.contains_key(target) {
+        return Some(target.to_string());
+    }
+    map.keys()
+        .find(|k| k.eq_ignore_ascii_case(target))
+        .cloned()
+}
+
 pub fn alternatives<'a>(data: &'a AppData, scope: Scope, name: &str) -> &'a [AltValue] {
-    data.alternatives
-        .get(scope)
-        .get(name.trim())
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
+    let map = data.alternatives.get(scope);
+    let Some(key) = find_alt_key(map, name) else {
+        return &[];
+    };
+    map.get(&key).map(Vec::as_slice).unwrap_or(&[])
 }
 
 /// 添加备用值：同值去重并移到最前，最多保留 20 条。note 为 None 时保留原备注。
@@ -335,7 +381,9 @@ pub fn add_alternative(data: &mut AppData, scope: Scope, name: &str, value: &str
     if name.is_empty() {
         return;
     }
-    let list = data.alternatives.get_mut(scope).entry(name.to_string()).or_default();
+    let map = data.alternatives.get_mut(scope);
+    let key = find_alt_key(map, name).unwrap_or_else(|| name.to_string());
+    let list = map.entry(key).or_default();
     let old_note = list.iter().find(|a| a.value == value).map(|a| a.note.clone());
     list.retain(|a| a.value != value);
     list.insert(
@@ -351,16 +399,19 @@ pub fn add_alternative(data: &mut AppData, scope: Scope, name: &str, value: &str
 
 pub fn remove_alternative(data: &mut AppData, scope: Scope, name: &str, value: &str) {
     let map = data.alternatives.get_mut(scope);
-    if let Some(list) = map.get_mut(name) {
+    let Some(key) = find_alt_key(map, name) else { return };
+    if let Some(list) = map.get_mut(&key) {
         list.retain(|a| a.value != value);
         if list.is_empty() {
-            map.remove(name);
+            map.remove(&key);
         }
     }
 }
 
 pub fn set_alternative_note(data: &mut AppData, scope: Scope, name: &str, value: &str, note: &str) {
-    if let Some(list) = data.alternatives.get_mut(scope).get_mut(name)
+    let map = data.alternatives.get_mut(scope);
+    let Some(key) = find_alt_key(map, name) else { return };
+    if let Some(list) = map.get_mut(&key)
         && let Some(a) = list.iter_mut().find(|a| a.value == value)
     {
         a.note = note.trim().to_string();
@@ -372,18 +423,36 @@ pub fn move_alternatives(data: &mut AppData, scope: Scope, from: &str, to: &str)
         return;
     }
     let map = data.alternatives.get_mut(scope);
-    if let Some(list) = map.remove(from) {
+    let Some(from_key) = find_alt_key(map, from) else { return };
+    if let Some(list) = map.remove(&from_key) {
+        if let Some(to_key) = find_alt_key(map, to) {
+            map.remove(&to_key);
+        }
         map.insert(to.to_string(), list);
     }
 }
 
 pub fn remove_all_alternatives(data: &mut AppData, scope: Scope, name: &str) {
-    data.alternatives.get_mut(scope).remove(name);
+    data.alternatives
+        .get_mut(scope)
+        .retain(|k, _| !k.eq_ignore_ascii_case(name.trim()));
 }
 
 /// 删除禁用记录（不区分大小写）。
 pub fn remove_disabled(data: &mut AppData, scope: Scope, name: &str) {
     data.disabled.get_mut(scope).retain(|k, _| !k.eq_ignore_ascii_case(name));
+}
+
+/// 写入禁用记录：先忽略大小写清除旧键，避免同作用域出现不同大小写的重复禁用项。
+pub fn set_disabled(data: &mut AppData, scope: Scope, name: &str, value: String) {
+    remove_disabled(data, scope, name);
+    data.disabled.get_mut(scope).insert(
+        name.to_string(),
+        DisabledVar {
+            value,
+            disabled_at: now_ms(),
+        },
+    );
 }
 
 #[cfg(test)]
@@ -395,14 +464,27 @@ mod tests {
     #[test]
     fn merge_and_sort() {
         let rv = |n: &str, v: &str| RegVar { name: n.into(), value: v.into(), expand: false };
-        let snap = Snapshot { system: vec![], user: vec![rv("b", "1"), rv("A", "2"), rv("X", "reg")] };
+        let snap = Snapshot {
+            system: vec![],
+            user: vec![rv("b", "1"), rv("A", "2"), rv("X", "reg")],
+            ..Default::default()
+        };
         let mut data = AppData::default();
+        // 注册表中已存在的 X 不应被本地旧禁用记录遮蔽
         data.disabled.user.insert("x".into(), DisabledVar { value: "local".into(), disabled_at: 2 });
         data.disabled.user.insert("Z".into(), DisabledVar { value: "z".into(), disabled_at: 1 });
-        let names: Vec<_> = merged_vars(&snap, &data, Scope::User).into_iter().map(|v| (v.name, v.disabled)).collect();
+        let names: Vec<_> = merged_vars(&snap, &data, Scope::User)
+            .into_iter()
+            .map(|v| (v.name, v.value, v.disabled))
+            .collect();
         assert_eq!(
             names,
-            vec![("A".into(), false), ("b".into(), false), ("Z".into(), true), ("x".into(), true)]
+            vec![
+                ("A".into(), "2".into(), false),
+                ("b".into(), "1".into(), false),
+                ("X".into(), "reg".into(), false),
+                ("Z".into(), "z".into(), true),
+            ]
         );
     }
 
@@ -442,14 +524,48 @@ mod tests {
     fn check_and_remove() {
         let rv = |n: &str, v: &str| RegVar { name: n.into(), value: v.into(), expand: false };
         let snap = Snapshot {
-            system: vec![rv("Path", r"C:\ok;C:\gone;C:\gone2"), rv("ONLY", r"C:\gone;C:\gone2")],
-            user: vec![rv("HOME_DIR", r"C:\gone"), rv("URL", "https://a.com/x"), rv("N", "1")],
+            system: vec![
+                rv("Path", r"C:\ok;C:\gone;C:\gone;C:\gone2"),
+                rv("ONLY", r"C:\gone;C:\gone2"),
+            ],
+            user: vec![
+                rv("HOME_DIR", r"C:\gone"),
+                rv("URL", "https://a.com/x"),
+                rv("N", "1"),
+                rv("DOMAIN_USER", r"CORP\alice"),
+                rv("POSIX_PATH", "/usr/bin"),
+                rv("TILDE", "~/.config"),
+                rv("DB_CONN", r"Server=host\inst;Database=app"),
+                rv("DYNAMIC", r"%UNSET_DYNAMIC_VAR%\bin"),
+            ],
+            ..Default::default()
         };
         let kind = |s: &str| if s.contains("gone") { PathKind::Missing } else { PathKind::Dir };
-        let c = global_check(&snap, kind);
-        assert_eq!((c.total, c.exist, c.missing.len()), (6, 1, 5));
+        let mut c = global_check(&snap, kind);
+        // 仅检测 Windows 绝对路径：Path(4) + ONLY(2) + HOME_DIR(1) = 7；其余非绝对路径/连接串/未展开变量均不误报
+        assert_eq!((c.total, c.exist, c.missing.len()), (7, 1, 6));
+        // 整变量删除默认不勾选
+        let var_cand = c
+            .missing
+            .iter()
+            .find(|x| matches!(&x.item, CheckItem::Var { name, .. } if name == "HOME_DIR"))
+            .unwrap();
+        assert!(!var_cand.selected);
+        // 取消勾选重复的第二个 C:\gone，并手动勾选 HOME_DIR
+        for item in &mut c.missing {
+            match &item.item {
+                CheckItem::PathItem { name, index, .. } if name == "Path" && *index == 2 => {
+                    item.selected = false;
+                }
+                CheckItem::Var { name, .. } if name == "HOME_DIR" => {
+                    item.selected = true;
+                }
+                _ => {}
+            }
+        }
         let r = removal_ops(&snap, &c.missing);
-        assert_eq!(r.system, vec![EnvOp::set("Path", r"C:\ok")]);
+        // 未勾选的重复项 C:\gone（index=2）保留，只删除被勾选的 index=1 和 index=3
+        assert_eq!(r.system, vec![EnvOp::set("Path", r"C:\ok;C:\gone")]);
         assert_eq!(r.user, vec![EnvOp::delete("HOME_DIR")]);
         assert_eq!((r.vars, r.items, r.skipped.clone()), (1, 2, vec!["ONLY".to_string()]));
     }
@@ -481,7 +597,13 @@ mod tests {
         assert_eq!(alternatives(&d, Scope::User, "K").len(), MAX_ALTERNATIVES);
         move_alternatives(&mut d, Scope::User, "K", "K2");
         assert!(alternatives(&d, Scope::User, "K").is_empty());
-        remove_alternative(&mut d, Scope::User, "K2", "29");
+        assert_eq!(alternatives(&d, Scope::User, "k2").len(), MAX_ALTERNATIVES);
+        remove_alternative(&mut d, Scope::User, "k2", "29");
         assert_eq!(alternatives(&d, Scope::User, "K2")[0].value, "28");
+
+        set_disabled(&mut d, Scope::User, "foo", "1".into());
+        set_disabled(&mut d, Scope::User, "FOO", "2".into());
+        assert_eq!(d.disabled.user.len(), 1);
+        assert_eq!(d.disabled.user["FOO"].value, "2");
     }
 }

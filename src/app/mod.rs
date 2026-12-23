@@ -25,7 +25,7 @@ use crate::platform;
 
 use config::{BackupDiffState, PendingImport};
 use groups::{GroupDraft, SchemeDraft};
-use home::{GlobalCheckState, PathCheckState, PathDiffState, VarEditor};
+use home::{GlobalCheckState, OverwriteKind, PathCheckState, PathDiffState, VarEditor};
 use logic::{PathCache, SearchHit};
 use ops::{BackupKind, Change, Effect, TaskDone, Tasks};
 use update::UpdatePhase;
@@ -117,11 +117,15 @@ pub struct RsenvApp {
     pub table_selected: HashMap<Scope, Option<usize>>,
     pub path_cache: PathCache,
     pub path_edits: HashMap<(Scope, String), Vec<String>>,
+    /// 开始编辑某个 Path 变量时的基准值，用于保存时检测是否已被外部程序修改
+    pub path_bases: HashMap<(Scope, String), String>,
     pub path_open: HashMap<(Scope, String), bool>,
     pub show_full: HashSet<(Scope, String)>,
     pub var_editor: Option<VarEditor>,
     pub pending_delete: Option<(Scope, String)>,
-    pub pending_overwrite: bool,
+    pub pending_overwrite: Option<OverwriteKind>,
+    /// 待用户确认的外部 Path 变更冲突：(scope, name, disabled, value)
+    pub pending_path_conflict: Option<(Scope, String, bool, String)>,
     pub path_check: Option<PathCheckState>,
     pub path_diff: Option<PathDiffState>,
     pub global_check: Option<GlobalCheckState>,
@@ -204,11 +208,13 @@ impl RsenvApp {
             table_selected: HashMap::new(),
             path_cache: PathCache::default(),
             path_edits: HashMap::new(),
+            path_bases: HashMap::new(),
             path_open: HashMap::new(),
             show_full: HashSet::new(),
             var_editor: None,
             pending_delete: None,
-            pending_overwrite: false,
+            pending_overwrite: None,
+            pending_path_conflict: None,
             path_check: None,
             path_diff: None,
             global_check: None,
@@ -354,14 +360,16 @@ impl RsenvApp {
         }
     }
 
-    pub fn reload_snapshot(&mut self) {
+    pub fn reload_snapshot(&mut self) -> bool {
         match Snapshot::load() {
             Ok(s) => {
                 self.snap = s;
                 self.snap_err = None;
+                true
             }
             Err(e) => {
-                self.snap_err = Some(crate::t!("app-load-env-failed", error = format!("{e:#}")))
+                self.snap_err = Some(crate::t!("app-load-env-failed", error = format!("{e:#}")));
+                false
             }
         }
     }
@@ -422,6 +430,7 @@ impl RsenvApp {
             };
             if !keep {
                 self.path_edits.remove(&k);
+                self.path_bases.remove(&k);
             }
         }
     }
@@ -487,6 +496,14 @@ impl RsenvApp {
 
     fn start_initial_backup(&mut self, folder: PathBuf) {
         if self.gate == Gate::Running {
+            return;
+        }
+        // 启动读取注册表失败时先重读，仍失败则阻止写出空的首次备份
+        if self.snap_err.is_some() && !self.reload_snapshot() {
+            let err = self.snap_err.clone().unwrap_or_default();
+            self.gate = Gate::Failed(err);
+            self.gate_folder = folder;
+            self.pending_effects.push(Effect::OpenDialog("gate"));
             return;
         }
         self.gate = Gate::Running;
@@ -573,7 +590,7 @@ impl RsenvApp {
                     backup,
                     effects,
                 } => {
-                    self.reload_snapshot();
+                    let reloaded = self.reload_snapshot();
                     self.path_cache.clear();
                     match result {
                         Ok(()) => {
@@ -588,7 +605,15 @@ impl RsenvApp {
                             }
                             self.backups_stale = true;
                             if backup {
-                                self.auto_backup();
+                                if reloaded {
+                                    self.auto_backup();
+                                } else {
+                                    self.toast(
+                                        ToastTone::Warning,
+                                        crate::t!("app-auto-backup-skipped-reload"),
+                                        None,
+                                    );
+                                }
                             }
                         }
                         Err(ApplyError::Cancelled) => {
@@ -715,7 +740,8 @@ impl RsenvApp {
                 Effect::OpenDialog(k) => ui.open_dialog(k),
                 Effect::CloseDialog(k) => ui.close_dialog(k),
                 Effect::ClearPathEdit(s, n) => {
-                    self.path_edits.remove(&(s, n));
+                    self.path_edits.remove(&(s, n.clone()));
+                    self.path_bases.remove(&(s, n));
                 }
                 Effect::ApplyTheme => {
                     self.applied_theme = None;
@@ -1410,6 +1436,7 @@ mod tests {
                 rv("API_TOKEN", "abcdefgh-secret"),
                 rv("Path", r"C:\a;C:\pnpm;C:\b"),
             ],
+            ..Default::default()
         };
         app.query = "pnpm".into();
         app.sync_search();
