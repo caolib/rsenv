@@ -26,6 +26,47 @@ fn finite_f32(v: Option<&Value>) -> Option<f32> {
         .map(|n| n as f32)
 }
 
+/// 设置页侧边栏分类。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Appearance,
+    Sensitive,
+    Backup,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: [SettingsTab; 5] = [
+        SettingsTab::General,
+        SettingsTab::Appearance,
+        SettingsTab::Sensitive,
+        SettingsTab::Backup,
+        SettingsTab::About,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SettingsTab::General => "general",
+            SettingsTab::Appearance => "appearance",
+            SettingsTab::Sensitive => "sensitive",
+            SettingsTab::Backup => "backup",
+            SettingsTab::About => "about",
+        }
+    }
+
+    pub fn parse(s: &str) -> SettingsTab {
+        match s {
+            "appearance" => SettingsTab::Appearance,
+            "sensitive" => SettingsTab::Sensitive,
+            "backup" => SettingsTab::Backup,
+            "about" => SettingsTab::About,
+            _ => SettingsTab::General,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UiState {
     /// 主页展开的面板 key
@@ -37,6 +78,8 @@ pub struct UiState {
     pub window: WindowState,
     /// 上次成功检查更新的 Unix 时间（秒），0 表示从未检查。
     pub last_update_check: i64,
+    /// 设置页上次选中的分类
+    pub settings_tab: SettingsTab,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -98,6 +141,11 @@ impl AppData {
                     .and_then(|u| u.get("lastUpdateCheck"))
                     .and_then(Value::as_i64)
                     .unwrap_or(0),
+                settings_tab: ui
+                    .and_then(|u| u.get("settingsTab"))
+                    .and_then(Value::as_str)
+                    .map(SettingsTab::parse)
+                    .unwrap_or_default(),
             },
         }
     }
@@ -122,6 +170,7 @@ impl AppData {
                     "maximized": self.ui.window.maximized,
                 },
                 "lastUpdateCheck": self.ui.last_update_check,
+                "settingsTab": self.ui.settings_tab.key(),
             }
         })
     }
@@ -219,6 +268,9 @@ mod tests {
         d.settings.update_frequency = UpdateFrequency::Weekly;
         d.settings.update_mirror = "https://mirror.example/".into();
         d.ui.last_update_check = 1234567890;
+        d.ui.settings_tab = SettingsTab::Backup;
+        d.settings.font_size = 16;
+        d.settings.remember_window_geometry = false;
         d.ui.window = WindowState {
             x: Some(120.0),
             y: Some(80.0),

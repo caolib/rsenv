@@ -1,7 +1,18 @@
-# Settings page: interface, sensitive fields, export folder, backups, import, and diff
+# Settings page: sidebar categories, general, appearance, sensitive fields, backup & export, about, update, import, and diff
 
-config-interface = Interface
+config-title = Settings
+config-section-general = General
+config-section-appearance = Appearance
+config-section-sensitive = Sensitive Fields
+config-section-backup = Backup & Export
+config-section-about = About
+config-general = General
+config-appearance = Appearance
 config-language = Language
+config-remember-window = Remember window size and position
+config-remember-window-hint = When off, window position and size are neither saved nor restored.
+config-font-size = Font Size
+config-font-size-hint = Interface text size. Takes effect immediately.
 config-theme = Theme
 config-theme-system = System
 config-theme-light = Light
@@ -103,6 +114,12 @@ config-deleted = Deleted { $count } backups
 config-delete-failed = Failed to delete backups
 config-diff-left = Current
 config-diff-right = Backup
+
+config-about = About
+config-about-desc = A Windows environment variable and Path manager built with Rust and CPUI.
+config-about-repo = Repository
+config-about-issues = Feedback
+config-about-releases = Releases
 
 config-update = Software Update
 config-update-check = Auto check

@@ -58,7 +58,6 @@ pub enum Page {
     Env,
     Path,
     Groups,
-    Config,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,13 +90,15 @@ pub struct RsenvApp {
     pub snap_err: Option<String>,
     pub tasks: Tasks,
     pub page: Page,
+    /// 应用图标（关于页与设置窗口图标）
+    pub logo: Option<cpui::Bitmap>,
     pub is_admin: bool,
     /// 首次备份门禁：完成前应用只读
     pub gate: Gate,
     pub gate_folder: PathBuf,
     pub toasts: Vec<ToastMsg>,
     pub pending_effects: Vec<Effect>,
-    pub applied_theme: Option<(ThemeMode, String, crate::core::model::Language)>,
+    pub applied_theme: Option<(ThemeMode, String, crate::core::model::Language, u32)>,
     /// 上次自动刷新环境变量的时间
     pub last_refresh: std::time::Instant,
     /// 窗口几何变化后延迟写入本地存储的时间点
@@ -186,6 +187,7 @@ impl RsenvApp {
             snap_err,
             tasks: Tasks::default(),
             page: Page::Env,
+            logo: cpui::Bitmap::from_png(include_bytes!("../../assets/logo.png")).ok(),
             is_admin: elevation::is_elevated(),
             gate,
             gate_folder,
@@ -520,6 +522,10 @@ impl RsenvApp {
     // ------------------------------------------------------------ 任务结果
 
     fn sample_window_state(&mut self, ui: &mut Ui<'_>) {
+        if ui.window() != Window::MAIN || !self.data.settings.remember_window_geometry {
+            self.window_save_at = None;
+            return;
+        }
         let now = std::time::Instant::now();
         if let Some(at) = self.window_save_at {
             if now >= at {
@@ -726,6 +732,7 @@ impl RsenvApp {
             self.data.settings.theme,
             self.data.settings.primary_color.clone(),
             self.data.settings.language,
+            self.data.settings.font_size,
         );
         if self.applied_theme.as_ref() == Some(&key) {
             return;
@@ -733,7 +740,8 @@ impl RsenvApp {
         self.applied_theme = Some(key.clone());
         let rgb = crate::core::model::parse_color_u32(&key.1).unwrap_or(0x2563eb);
         let accent = Color::hex(rgb);
-        ui.set_themes(app_theme(false, accent), app_theme(true, accent));
+        let font_size = key.3 as f32;
+        ui.set_themes(app_theme(false, accent, font_size), app_theme(true, accent, font_size));
         ui.set_locale(crate::i18n::locale_for_cpui(key.2));
         ui.set_appearance(match key.0 {
             ThemeMode::Light => Appearance::Light,
@@ -807,7 +815,7 @@ impl RsenvApp {
 
     fn handle_dropped(&mut self, ui: &mut Ui<'_>) {
         if let Some(p) = ui.dropped_files().first().cloned() {
-            if self.page == Page::Config {
+            if ui.window() == settings_window() {
                 self.begin_import(p);
             } else {
                 self.toast(
@@ -846,7 +854,6 @@ impl RsenvApp {
                     g.item(Page::Env, crate::t!("app-nav-env")).icon(IconName::KeyValue);
                     g.item(Page::Path, crate::t!("app-nav-path")).icon(IconName::Folder);
                     g.item(Page::Groups, crate::t!("app-nav-groups")).icon(IconName::Layers);
-                    g.item(Page::Config, crate::t!("app-nav-config")).icon(IconName::Settings);
                 });
                 if changed {
                     self.page = page;
@@ -923,7 +930,6 @@ impl RsenvApp {
                             add_group = true;
                         }
                     }
-                    Page::Config => {}
                 }
                 if ui
                     .button("")
@@ -1011,6 +1017,7 @@ impl RsenvApp {
         let sys_paths = path_counts(Scope::System);
         let usr_paths = path_counts(Scope::User);
         let mut check = false;
+        let mut open_settings = false;
         ui.row()
             .w_fill()
             .h(26)
@@ -1053,15 +1060,6 @@ impl RsenvApp {
                         .text_sm()
                         .muted();
                 }
-                if self.page == Page::Config {
-                    if let Some((_, list)) = &self.backups {
-                        if !list.is_empty() {
-                            ui.text(crate::t!("app-stat-backups", count = list.len()))
-                                .text_sm()
-                                .muted();
-                        }
-                    }
-                }
                 ui.spacer();
                 if matches!(self.page, Page::Env | Page::Path)
                     && ui
@@ -1095,9 +1093,33 @@ impl RsenvApp {
                 ui.text(format!("v{}", env!("CARGO_PKG_VERSION")))
                     .text_sm()
                     .muted();
+                if ui
+                    .button("")
+                    .icon(IconName::Gear)
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tab_stop(false)
+                    .tooltip(crate::t!("config-title"))
+                    .clicked()
+                {
+                    open_settings = true;
+                }
             });
         if check {
             self.run_global_check();
+        }
+        if open_settings {
+            let mut opts = cpui::Options::new(format!("rsenv - {}", crate::t!("config-title")))
+                .size(900, 620)
+                .min_size(480, 360)
+                .centered()
+                .resizable(true);
+            opts = opts.parent(Window::MAIN);
+            if let Some(logo) = &self.logo {
+                opts = opts.icon(logo.clone());
+            }
+            ui.open_window(settings_window(), opts);
         }
     }
 
@@ -1236,7 +1258,7 @@ pub fn fmt_size(bytes: u64) -> String {
 }
 
 /// 自定义主题：拉开页面背景、卡片与边框的层次。
-fn app_theme(dark: bool, accent: Color) -> Theme {
+fn app_theme(dark: bool, accent: Color, font_size: f32) -> Theme {
     if dark {
         let mut t = Theme::dark();
         t.background = Color::hex(0x111114);
@@ -1244,7 +1266,7 @@ fn app_theme(dark: bool, accent: Color) -> Theme {
         t.muted = Color::hex(0x24242b);
         t.border = Color::hex(0x34343e);
         t.border_strong = Color::hex(0x4c4c58);
-        t.with_accent(accent)
+        t.with_accent(accent).with_font_size(font_size)
     } else {
         let mut t = Theme::light();
         t.background = Color::hex(0xf3f4f6);
@@ -1252,8 +1274,13 @@ fn app_theme(dark: bool, accent: Color) -> Theme {
         t.muted = Color::hex(0xe9ebef);
         t.border = Color::hex(0xd9dbe1);
         t.border_strong = Color::hex(0xb9bcc6);
-        t.with_accent(accent)
+        t.with_accent(accent).with_font_size(font_size)
     }
+}
+
+/// 设置独立窗口的标识。
+pub(crate) fn settings_window() -> Window {
+    Window::named("settings")
 }
 
 impl App for RsenvApp {
@@ -1285,6 +1312,12 @@ impl App for RsenvApp {
             let folder = backup::default_folder();
             self.start_initial_backup(folder);
         }
+        if ui.window() == settings_window() {
+            self.settings_ui(ui);
+            self.config_dialogs(ui);
+            self.drain_toasts(ui);
+            return;
+        }
         self.sync_search();
         let t = ui.theme();
         ui.column().fill().children(|ui| {
@@ -1294,15 +1327,15 @@ impl App for RsenvApp {
                 Page::Env => self.env_page(ui),
                 Page::Path => self.path_page(ui),
                 Page::Groups => self.groups_page(ui),
-                Page::Config => self.config_page(ui),
             }
             self.status_bar(ui, t);
         });
         self.gate_dialog(ui);
         self.home_dialogs(ui);
         self.groups_dialogs(ui);
-        self.config_dialogs(ui);
-        self.drain_toasts(ui);
+        if !ui.is_window_open(settings_window()) {
+            self.drain_toasts(ui);
+        }
     }
 
     fn close_requested(&mut self, _window: Window) -> bool {
@@ -1347,7 +1380,7 @@ mod tests {
 
     #[test]
     fn renders_all_pages() {
-        for page in [Page::Env, Page::Path, Page::Groups, Page::Config] {
+        for page in [Page::Env, Page::Path, Page::Groups] {
             let mut app = test_app(page);
             cpui::doctest::run(app);
             app = test_app(page);
@@ -1356,6 +1389,11 @@ mod tests {
             let mut app = test_app(page);
             app.data.settings.layout_mode = crate::core::model::LayoutMode::Table;
             cpui::doctest::run(app);
+        }
+        for tab in crate::core::store::SettingsTab::ALL {
+            let mut app = test_app(Page::Env);
+            app.data.ui.settings_tab = tab;
+            cpui::doctest::show(move |ui| app.settings_ui(ui));
         }
     }
 
@@ -1432,7 +1470,7 @@ mod tests {
         ];
         for phase in phases {
             for installed in [None, Some(PathBuf::from(r"C:\rsenv\rsenv.exe"))] {
-                for page in [Page::Env, Page::Config] {
+                for page in [Page::Env, Page::Path, Page::Groups] {
                     let mut app = test_app(page);
                     app.installed_exe = installed.clone();
                     app.update = phase.clone();
@@ -1466,13 +1504,13 @@ mod tests {
             UpdatePhase::Downloading { info: info.clone(), percent: 10 },
             UpdatePhase::DownloadFailed { info, error: "x".into() },
         ] {
-            let mut app = test_app(Page::Config);
+            let mut app = test_app(Page::Env);
             app.data.ui.last_update_check = 123;
             app.update = phase;
             app.finish_update_on_exit();
             assert_eq!(app.data.ui.last_update_check, 0);
         }
-        let mut app = test_app(Page::Config);
+        let mut app = test_app(Page::Env);
         app.data.ui.last_update_check = 123;
         app.update = UpdatePhase::Latest;
         app.finish_update_on_exit();
@@ -1507,12 +1545,15 @@ mod tests {
         app.open_scheme_sheet_for_test();
         cpui::doctest::run(app);
         // 导入抽屉（使用临时备份内容）
-        let mut app = test_app(Page::Config);
+        let mut app = test_app(Page::Env);
         let p = std::env::temp_dir().join(format!("rsenv-test-import-{}.json", std::process::id()));
         let cfg = backup::with_export_time(backup::build_config(&app.data, &app.snap));
         backup::write_json(&p, &cfg).unwrap();
         app.begin_import(p.clone());
-        cpui::doctest::run(app);
+        cpui::doctest::show(move |ui| {
+            app.settings_ui(ui);
+            app.config_dialogs(ui);
+        });
         let _ = std::fs::remove_file(p);
     }
 }

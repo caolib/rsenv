@@ -69,15 +69,17 @@ fn main() {
         if let Some(f) = font_from_settings(data) {
             opts = opts.font(f);
         }
-        let w = data.ui.window;
-        if let (Some(width), Some(height)) = (w.width, w.height) {
-            opts = opts.size(width.max(800.0), height.max(500.0));
-        }
-        if let (Some(x), Some(y)) = (w.x, w.y) {
-            opts = opts.position(x, y);
-        }
-        if w.maximized {
-            opts = opts.maximized(true);
+        if data.settings.remember_window_geometry {
+            let w = data.ui.window;
+            if let (Some(width), Some(height)) = (w.width, w.height) {
+                opts = opts.size(width.max(800.0), height.max(500.0));
+            }
+            if let (Some(x), Some(y)) = (w.x, w.y) {
+                opts = opts.position(x, y);
+            }
+            if w.maximized {
+                opts = opts.maximized(true);
+            }
         }
     }
     if let Err(e) = cpui::run(opts, app::RsenvApp::new()) {

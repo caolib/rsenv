@@ -1,7 +1,18 @@
-# 配置页：界面、敏感字段、导出位置、备份列表、导入与差异
+# 设置页：侧边栏分类、通用、外观、敏感字段、备份与导出、关于
 
-config-interface = 界面
+config-title = 设置
+config-section-general = 通用
+config-section-appearance = 外观
+config-section-sensitive = 敏感字段
+config-section-backup = 备份与导出
+config-section-about = 关于
+config-general = 通用
+config-appearance = 外观
 config-language = 语言
+config-remember-window = 记住窗口大小和位置
+config-remember-window-hint = 关闭后不保存也不恢复窗口位置与大小。
+config-font-size = 字号
+config-font-size-hint = 界面文字大小，立即生效。
 config-theme = 主题
 config-theme-system = 跟随系统
 config-theme-light = 浅色
@@ -69,7 +80,7 @@ config-import = 导入
 config-read-failed = 读取备份失败
 
 config-cleanup-title = 清理重复备份
-config-cleanup-desc = 将配置相同的旧备份移入回收站？
+config-cleanup-desc = 将设置相同的旧备份移入回收站？
 config-cleanup-confirm = 清理
 
 config-import-title = 导入备份
@@ -78,7 +89,7 @@ config-import-overwrite = 覆盖
 config-import-incremental = 增量
 config-import-overwrite-desc = 覆盖：用备份替换设置、备用值、变量组和禁用状态，并写入备份中的全部变量（保留当前多余变量）。
 config-import-incremental-desc = 增量：只补充缺失项；Path 按项合并，现有变量组和备用值不变。
-config-import-backup-hint = 导入前会自动备份当前配置。
+config-import-backup-hint = 导入前会自动备份当前设置。
 config-import-summary = 变更摘要
 config-op-system-set = [系统] 设置 { $name } = { $value }
 config-op-system-delete = [系统] 删除 { $name }
@@ -101,8 +112,14 @@ config-delete-desc-many = 将 { $count } 个备份移入回收站？
 config-delete-confirm = 删除
 config-deleted = 已删除 { $count } 个备份
 config-delete-failed = 删除备份失败
-config-diff-left = 当前配置
+config-diff-left = 当前设置
 config-diff-right = 备份
+
+config-about = 关于
+config-about-desc = 基于 Rust 与 CPUI 构建的 Windows 环境变量 / Path 管理工具。
+config-about-repo = 项目仓库
+config-about-issues = 问题反馈
+config-about-releases = 发布页
 
 config-update = 软件更新
 config-update-check = 自动检查

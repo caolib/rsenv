@@ -199,6 +199,9 @@ impl Language {
 
 pub const DEFAULT_PRIMARY_COLOR: &str = "#2563eb";
 pub const DEFAULT_BACKUP_MAX_FILES: u32 = 100;
+pub const DEFAULT_FONT_SIZE: u32 = 14;
+pub const MIN_FONT_SIZE: u32 = 11;
+pub const MAX_FONT_SIZE: u32 = 20;
 
 pub fn default_sensitive_keywords() -> Vec<String> {
     [
@@ -221,6 +224,7 @@ pub struct Settings {
     pub theme: ThemeMode,
     pub primary_color: String,
     pub font_family: String,
+    pub font_size: u32,
     pub sensitive_fields_enabled: bool,
     pub sensitive_keywords: Vec<String>,
     pub layout_mode: LayoutMode,
@@ -230,6 +234,8 @@ pub struct Settings {
     pub update_frequency: UpdateFrequency,
     /// 更新下载/检查使用的镜像前缀（用户手动填写，空则直连 GitHub）
     pub update_mirror: String,
+    /// 是否保存并恢复窗口位置/大小/最大化状态
+    pub remember_window_geometry: bool,
 }
 
 impl Default for Settings {
@@ -238,6 +244,7 @@ impl Default for Settings {
             theme: ThemeMode::System,
             primary_color: DEFAULT_PRIMARY_COLOR.into(),
             font_family: String::new(),
+            font_size: DEFAULT_FONT_SIZE,
             sensitive_fields_enabled: true,
             sensitive_keywords: default_sensitive_keywords(),
             layout_mode: LayoutMode::Card,
@@ -246,6 +253,7 @@ impl Default for Settings {
             backup_max_files: DEFAULT_BACKUP_MAX_FILES,
             update_frequency: UpdateFrequency::Daily,
             update_mirror: String::new(),
+            remember_window_geometry: true,
         }
     }
 }
@@ -288,6 +296,9 @@ impl Settings {
         if let Some(f) = o.get("fontFamily").and_then(Value::as_str) {
             self.font_family = f.replace(['<', '>', '{', '}'], "").trim().chars().take(200).collect();
         }
+        if let Some(n) = o.get("fontSize").and_then(value_to_u32) {
+            self.font_size = n.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        }
         if let Some(b) = o.get("sensitiveFieldsEnabled").and_then(Value::as_bool) {
             self.sensitive_fields_enabled = b;
         }
@@ -321,6 +332,9 @@ impl Settings {
         if let Some(m) = o.get("updateMirror").and_then(Value::as_str) {
             self.update_mirror = m.trim().chars().take(300).collect();
         }
+        if let Some(b) = o.get("rememberWindowGeometry").and_then(Value::as_bool) {
+            self.remember_window_geometry = b;
+        }
     }
 
     /// 完整设置（本地存储用）。
@@ -331,6 +345,8 @@ impl Settings {
             o.insert("language".into(), Value::String(self.language.key().into()));
             o.insert("updateCheck".into(), Value::String(self.update_frequency.key().into()));
             o.insert("updateMirror".into(), Value::String(self.update_mirror.clone()));
+            o.insert("fontSize".into(), Value::from(self.font_size));
+            o.insert("rememberWindowGeometry".into(), Value::from(self.remember_window_geometry));
         }
         v
     }
@@ -601,11 +617,18 @@ mod tests {
             "primaryColor": "#ZZZZZZ",
             "startupExportMaxFiles": 5.7,
             "sensitiveKeywords": ["Token", "", "key"],
+            "fontSize": 16,
+            "rememberWindowGeometry": false,
         }));
         assert_eq!(s.theme, ThemeMode::Dark);
         assert_eq!(s.primary_color, DEFAULT_PRIMARY_COLOR);
         assert_eq!(s.backup_max_files, 5);
         assert_eq!(s.sensitive_keywords, vec!["token", "key"]);
+        assert_eq!(s.font_size, 16);
+        assert!(!s.remember_window_geometry);
+        let clamped = Settings::from_value(&json!({ "fontSize": 99 }));
+        assert_eq!(clamped.font_size, MAX_FONT_SIZE);
+        assert!(Settings::default().remember_window_geometry);
         assert!(s.is_sensitive("GITHUB_TOKEN"));
         assert!(!s.is_sensitive("JAVA_HOME"));
     }

@@ -12,8 +12,10 @@ use crate::app::{Cmd, RsenvApp, ToastTone, fmt_size};
 use crate::core::backup::{self, BackupInfo, ImportMode};
 use crate::core::diff::{self, DiffRow};
 use crate::core::model::{
-    DEFAULT_PRIMARY_COLOR, Language, Scope, ThemeMode, normalize_color, parse_color_u32,
+    DEFAULT_FONT_SIZE, DEFAULT_PRIMARY_COLOR, Language, MAX_FONT_SIZE, MIN_FONT_SIZE, Scope,
+    ThemeMode, normalize_color, parse_color_u32,
 };
+use crate::core::store::SettingsTab;
 use crate::platform;
 
 pub struct PendingImport {
@@ -88,17 +90,62 @@ fn card<'u, 'a>(ui: &'u mut Ui<'a>) -> cpui::Container<'u, 'a> {
 }
 
 impl RsenvApp {
-    pub(crate) fn config_page(&mut self, ui: &mut Ui<'_>) {
+    pub(crate) fn settings_ui(&mut self, ui: &mut Ui<'_>) {
         self.sync_backups();
-        ui.scroll().fill().p(20).children(|ui| {
-            ui.column().w_fill().gap(12).children(|ui| {
-                self.interface_card(ui);
-                self.sensitive_card(ui);
-                self.export_card(ui);
-                self.backup_card(ui);
-                self.update_card(ui);
+        let t = ui.theme();
+        let dialog_open = ui.is_dialog_open("import")
+            || self.pending_cleanup
+            || self.pending_delete_backups.is_some()
+            || self.backup_diff.is_some();
+        let close = ui.key_pressed(cpui::Key::Escape) && !dialog_open && !self.pending_open("import");
+        ui.column()
+            .fill()
+            .bg(t.background)
+            .children(|ui| {
+                ui.row().fill().children(|ui| {
+                    let mut tab = self.data.ui.settings_tab;
+                    ui.column()
+                        .w(200)
+                        .h_fill()
+                        .p(8)
+                        .gap(2)
+                        .bg(t.surface)
+                        .border(1, t.border)
+                        .children(|ui| {
+                            for (value, label, icon) in [
+                                (SettingsTab::General, crate::t!("config-section-general"), IconName::Gear),
+                                (SettingsTab::Appearance, crate::t!("config-section-appearance"), IconName::Eye),
+                                (SettingsTab::Sensitive, crate::t!("config-section-sensitive"), IconName::Lock),
+                                (SettingsTab::Backup, crate::t!("config-section-backup"), IconName::FolderOpen),
+                                (SettingsTab::About, crate::t!("config-section-about"), IconName::Info),
+                            ] {
+                                ui.sidebar_item(&mut tab, value, label).icon(icon);
+                            }
+                        });
+                    if tab != self.data.ui.settings_tab {
+                        self.data.ui.settings_tab = tab;
+                        self.save_store();
+                    }
+                    ui.scroll().fill().p(20).children(|ui| {
+                        ui.column().w_fill().gap(12).children(|ui| match self.data.ui.settings_tab {
+                            SettingsTab::General => self.general_card(ui),
+                            SettingsTab::Appearance => self.appearance_card(ui),
+                            SettingsTab::Sensitive => self.sensitive_card(ui),
+                            SettingsTab::Backup => {
+                                self.export_card(ui);
+                                self.backup_card(ui);
+                            }
+                            SettingsTab::About => {
+                                self.about_card(ui);
+                                self.update_card(ui);
+                            }
+                        });
+                    });
+                });
             });
-        });
+        if close {
+            ui.close_window();
+        }
     }
 
     fn sync_backups(&mut self) {
@@ -110,11 +157,11 @@ impl RsenvApp {
         }
     }
 
-    // ------------------------------------------------------------ 界面
+    // ------------------------------------------------------------ 通用
 
-    fn interface_card(&mut self, ui: &mut Ui<'_>) {
+    fn general_card(&mut self, ui: &mut Ui<'_>) {
         card(ui).children(|ui| {
-            ui.text(crate::t!("config-interface")).font_semibold();
+            ui.text(crate::t!("config-general")).font_semibold();
             ui.row().w_fill().gap(12).items_center().children(|ui| {
                 ui.text(crate::t!("config-language")).w(110);
                 let mut language = self.data.settings.language;
@@ -127,6 +174,23 @@ impl RsenvApp {
                     self.save_store();
                 }
             });
+            let mut remember = self.data.settings.remember_window_geometry;
+            if ui.switch(&mut remember, crate::t!("config-remember-window")).changed() {
+                self.data.settings.remember_window_geometry = remember;
+                if !remember {
+                    self.window_save_at = None;
+                }
+                self.save_store();
+            }
+            ui.text(crate::t!("config-remember-window-hint")).text_sm().muted();
+        });
+    }
+
+    // ------------------------------------------------------------ 外观
+
+    fn appearance_card(&mut self, ui: &mut Ui<'_>) {
+        card(ui).children(|ui| {
+            ui.text(crate::t!("config-appearance")).font_semibold();
             ui.row().w_fill().gap(12).items_center().children(|ui| {
                 ui.text(crate::t!("config-theme")).w(110);
                 let mut mode = self.data.settings.theme;
@@ -203,9 +267,61 @@ impl RsenvApp {
                     self.toast(ToastTone::Info, crate::t!("config-font-reset"), None);
                 }
             });
+            ui.row().w_fill().gap(12).items_center().children(|ui| {
+                ui.text(crate::t!("config-font-size")).w(110);
+                let mut size = self.data.settings.font_size;
+                if ui
+                    .number_input(&mut size, MIN_FONT_SIZE..=MAX_FONT_SIZE)
+                    .step(1)
+                    .w(120)
+                    .changed()
+                {
+                    self.data.settings.font_size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+                    self.save_store();
+                }
+                if ui.button(crate::t!("config-default")).small().clicked() {
+                    self.data.settings.font_size = DEFAULT_FONT_SIZE;
+                    self.save_store();
+                }
+            });
             ui.text(crate::t!("config-font-hint"))
                 .text_sm()
                 .muted();
+            ui.text(crate::t!("config-font-size-hint"))
+                .text_sm()
+                .muted();
+        });
+    }
+
+    // ------------------------------------------------------------ 关于
+
+    fn about_card(&mut self, ui: &mut Ui<'_>) {
+        let logo = self.logo.clone();
+        card(ui).children(|ui| {
+            ui.text(crate::t!("config-about")).font_semibold();
+            ui.row().w_fill().gap(12).items_center().children(|ui| {
+                if let Some(logo) = &logo {
+                    ui.image(logo).size(48, 48);
+                }
+                ui.column().gap(2).children(|ui| {
+                    ui.row().gap(8).items_center().children(|ui| {
+                        ui.text("rsenv").font_semibold();
+                        ui.text(format!("v{}", env!("CARGO_PKG_VERSION"))).text_sm().muted();
+                    });
+                    ui.text(crate::t!("config-about-desc")).text_sm().muted();
+                });
+            });
+            ui.row().w_fill().gap(8).children(|ui| {
+                if ui.button(crate::t!("config-about-repo")).icon(IconName::ExternalLink).small().clicked() {
+                    let _ = platform::open_url("https://github.com/caolib/rsenv");
+                }
+                if ui.button(crate::t!("config-about-issues")).icon(IconName::ExternalLink).small().clicked() {
+                    let _ = platform::open_url("https://github.com/caolib/rsenv/issues");
+                }
+                if ui.button(crate::t!("config-about-releases")).icon(IconName::ExternalLink).small().clicked() {
+                    let _ = platform::open_url(crate::core::updater::RELEASES_PAGE);
+                }
+            });
         });
     }
 
@@ -269,11 +385,11 @@ impl RsenvApp {
         card(ui).children(|ui| {
             ui.text(crate::t!("config-export")).font_semibold();
             let mut display = self.data.settings.default_export_folder.clone();
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text_input(&mut display)
-                    .read_only()
-                    .mono()
-                    .placeholder(crate::t!("config-export-placeholder"));
+            ui.text_input(&mut display)
+                .read_only()
+                .mono()
+                .placeholder(crate::t!("config-export-placeholder"));
+            ui.flow().w_fill().gap(8).items_center().children(|ui| {
                 if ui.button(crate::t!("config-select")).icon(IconName::FolderOpen).small().clicked() {
                     ui.show_file_dialog(
                         "export-folder",
@@ -334,10 +450,10 @@ impl RsenvApp {
                     self.data.settings.backup_max_files = max.max(1);
                     self.save_store();
                 }
-                ui.text(crate::t!("config-backups-max-hint"))
-                    .text_sm()
-                    .muted();
             });
+            ui.text(crate::t!("config-backups-max-hint"))
+                .text_sm()
+                .muted();
             let mut export = false;
             let mut import = false;
             ui.row().gap(8).children(|ui| {
@@ -382,9 +498,8 @@ impl RsenvApp {
             let mut refresh = false;
             let mut cleanup = false;
             let mut open_folder = false;
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
+            ui.flow().w_fill().gap(6).items_center().children(|ui| {
                 ui.text(crate::t!("config-backup-list", count = count)).font_medium();
-                ui.spacer();
                 if count > 0 {
                     let mut all = all_selected;
                     if ui
@@ -540,19 +655,23 @@ impl RsenvApp {
                     row.cell(|ui| {
                         ui.row().gap(4).children(|ui| {
                             if ui
-                                .button(crate::t!("config-diff"))
-                                .small()
+                                .button("")
                                 .icon(IconName::FileDiff)
+                                .icon_only()
+                                .small()
                                 .disabled(b.compare_key == cur_key)
+                                .tooltip(crate::t!("config-diff"))
                                 .clicked()
                             {
                                 acts.push((start + i, BackupAct::Diff));
                             }
                             if ui
-                                .button(crate::t!("config-import"))
-                                .small()
-                                .primary()
+                                .button("")
                                 .icon(IconName::Upload)
+                                .icon_only()
+                                .primary()
+                                .small()
+                                .tooltip(crate::t!("config-import"))
                                 .clicked()
                             {
                                 acts.push((start + i, BackupAct::Import));
@@ -804,6 +923,8 @@ impl RsenvApp {
             let pre_config = backup::with_export_time(self.current_config());
             let mut settings = plan.settings.clone();
             settings.language = self.data.settings.language;
+            settings.font_size = self.data.settings.font_size;
+            settings.remember_window_geometry = self.data.settings.remember_window_geometry;
             let alternatives = plan.alternatives.clone();
             let disabled = plan.disabled.clone();
             let groups = plan.groups.clone();
