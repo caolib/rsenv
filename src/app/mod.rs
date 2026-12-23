@@ -11,20 +11,21 @@ pub mod ops;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use cpui::{App, AppControl, Appearance, Color, IconName, Theme, ToastPosition, Ui, Window};
+use cpui::{App, AppControl, Appearance, Color, IconName, Key, Theme, ToastPosition, Ui, Window};
 use serde_json::Value;
 
 use crate::core::backup::{self, BackupInfo};
 use crate::core::elevation::{self, ApplyError};
 use crate::core::env::Snapshot;
 use crate::core::model::{Scope, ThemeMode};
+use crate::core::path_var::split_path_value;
 use crate::core::store::{AppData, Store};
 use crate::platform;
 
 use config::{BackupDiffState, PendingImport};
 use groups::{GroupDraft, SchemeDraft};
 use home::{GlobalCheckState, PathCheckState, PathDiffState, VarEditor};
-use logic::PathCache;
+use logic::{PathCache, SearchHit};
 use ops::{BackupKind, Change, Effect, TaskDone, Tasks};
 
 cpui::actions! {
@@ -102,6 +103,15 @@ pub struct RsenvApp {
 
     // ---------------- 主页
     pub query: String,
+    /// 当前页面的搜索跳转点（每帧按页面重新计算）
+    pub search_hits: Vec<SearchHit>,
+    pub search_hit: usize,
+    /// 需要滚动到该命中项的标记（查询变化、切换页面或导航时设置）
+    pub search_pending_scroll: Option<SearchHit>,
+    /// 上次计算命中时的 (页面, 搜索词)，变化时回到第一个命中
+    pub search_seen: (Page, String),
+    /// 表格视图各面板上次选中的行
+    pub table_selected: HashMap<Scope, Option<usize>>,
     pub path_cache: PathCache,
     pub path_edits: HashMap<(Scope, String), Vec<String>>,
     pub path_open: HashMap<(Scope, String), bool>,
@@ -170,6 +180,11 @@ impl RsenvApp {
             last_refresh: std::time::Instant::now(),
             window_save_at: None,
             query: String::new(),
+            search_hits: Vec::new(),
+            search_hit: 0,
+            search_pending_scroll: None,
+            search_seen: (Page::Env, String::new()),
+            table_selected: HashMap::new(),
             path_cache: PathCache::default(),
             path_edits: HashMap::new(),
             path_open: HashMap::new(),
@@ -202,6 +217,99 @@ impl RsenvApp {
     }
 
     // ------------------------------------------------------------ 通用
+
+    // ------------------------------------------------------------ 搜索定位
+
+    pub fn current_search_hit(&self) -> Option<SearchHit> {
+        self.search_hits.get(self.search_hit).cloned()
+    }
+
+    /// 若待滚动标记正是 `hit`，消费它并返回 true。
+    pub fn take_pending_scroll(&mut self, hit: &SearchHit) -> bool {
+        if self.search_pending_scroll.as_ref() == Some(hit) {
+            self.search_pending_scroll = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn sync_search(&mut self) {
+        let seen = (self.page, self.query.clone());
+        let changed = self.search_seen != seen;
+        if changed {
+            self.search_seen = seen;
+            self.search_hit = 0;
+        }
+        self.search_hits = self.compute_search_hits();
+        if self.search_hits.is_empty() {
+            self.search_hit = 0;
+        } else if self.search_hit >= self.search_hits.len() {
+            self.search_hit = self.search_hits.len() - 1;
+        }
+        if changed {
+            self.search_pending_scroll = self.search_hits.get(self.search_hit).cloned();
+        }
+    }
+
+    fn compute_search_hits(&self) -> Vec<SearchHit> {
+        let mut hits = Vec::new();
+        if self.query.is_empty() {
+            return hits;
+        }
+        let q = self.query.to_lowercase();
+        match self.page {
+            Page::Env => {
+                for scope in Scope::ALL {
+                    for v in logic::merged_vars(&self.snap, &self.data, scope) {
+                        if v.name.eq_ignore_ascii_case("path") {
+                            continue;
+                        }
+                        let masked = self.data.settings.is_sensitive(&v.name)
+                            && !self.show_full.contains(&(v.scope, v.name.clone()));
+                        if logic::matches_visible(&v, &self.query, masked) {
+                            hits.push(SearchHit::Var { scope: v.scope, name: v.name });
+                        }
+                    }
+                }
+            }
+            Page::Path => {
+                for scope in Scope::ALL {
+                    for v in logic::merged_vars(&self.snap, &self.data, scope) {
+                        if !v.name.eq_ignore_ascii_case("path") || !logic::matches(&v, &self.query) {
+                            continue;
+                        }
+                        let items = self
+                            .path_edits
+                            .get(&(v.scope, v.name.clone()))
+                            .cloned()
+                            .unwrap_or_else(|| split_path_value(&v.value));
+                        for (index, item) in items.iter().enumerate() {
+                            if item.to_lowercase().contains(&q) {
+                                hits.push(SearchHit::PathItem {
+                                    scope: v.scope,
+                                    name: v.name.clone(),
+                                    index,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        hits
+    }
+
+    fn step_search(&mut self, delta: isize) {
+        let total = self.search_hits.len();
+        if total == 0 {
+            return;
+        }
+        let cur = self.search_hit.min(total - 1) as isize;
+        self.search_hit = (cur + delta).rem_euclid(total as isize) as usize;
+        self.search_pending_scroll = self.search_hits.get(self.search_hit).cloned();
+    }
 
     pub fn toast(&mut self, tone: ToastTone, title: impl Into<String>, desc: Option<String>) {
         self.toasts.push(ToastMsg {
@@ -691,6 +799,7 @@ impl RsenvApp {
         let refresh_key = ui.action(Cmd::Refresh);
         let new_var = ui.action(Cmd::NewVar);
         let mut add_group = false;
+        let mut search_step: isize = 0;
         let mut minimize = false;
         let mut toggle_maximize = false;
         let mut close = false;
@@ -717,6 +826,43 @@ impl RsenvApp {
                 ui.spacer();
                 match self.page {
                     Page::Env | Page::Path => {
+                        // 计数和箭头放在搜索框左侧，出现/隐藏时搜索框与窗口按钮位置不变
+                        if !self.query.is_empty() {
+                            let total = self.search_hits.len();
+                            let cur = if total == 0 {
+                                0
+                            } else {
+                                self.search_hit.min(total - 1) + 1
+                            };
+                            ui.text(format_args!("{cur}/{total}"))
+                                .text_sm()
+                                .muted()
+                                .tabular_nums(true);
+                            if ui
+                                .button("")
+                                .icon(IconName::ChevronUp)
+                                .icon_only()
+                                .ghost()
+                                .small()
+                                .disabled(total == 0)
+                                .tooltip(crate::t!("app-search-prev"))
+                                .clicked()
+                            {
+                                search_step = -1;
+                            }
+                            if ui
+                                .button("")
+                                .icon(IconName::ChevronDown)
+                                .icon_only()
+                                .ghost()
+                                .small()
+                                .disabled(total == 0)
+                                .tooltip(crate::t!("app-search-next"))
+                                .clicked()
+                            {
+                                search_step = 1;
+                            }
+                        }
                         let search = ui
                             .text_input(&mut self.query)
                             .placeholder(crate::t!("app-search-vars"))
@@ -726,6 +872,12 @@ impl RsenvApp {
                             .response();
                         if focus_search {
                             ui.focus(&search);
+                        }
+                        if search.focused() && ui.key_pressed(Key::Escape) {
+                            self.query.clear();
+                            ui.focus(&search);
+                        } else if ui.key_pressed_on(&search, Key::Enter) {
+                            search_step = if ui.input().shift { -1 } else { 1 };
                         }
                     }
                     Page::Groups => {
@@ -793,6 +945,9 @@ impl RsenvApp {
             });
         if refresh_key && matches!(self.page, Page::Env | Page::Path) {
             self.refresh();
+        }
+        if search_step != 0 {
+            self.step_search(search_step);
         }
         if new_var && matches!(self.page, Page::Env | Page::Path) && self.gate == Gate::Done {
             self.open_new_editor(Scope::User);
@@ -1099,6 +1254,7 @@ impl App for RsenvApp {
             let folder = backup::default_folder();
             self.start_initial_backup(folder);
         }
+        self.sync_search();
         let t = ui.theme();
         ui.column().fill().children(|ui| {
             self.top_bar(ui, t);
@@ -1170,6 +1326,57 @@ mod tests {
             app.data.settings.layout_mode = crate::core::model::LayoutMode::Table;
             cpui::doctest::run(app);
         }
+    }
+
+    #[test]
+    fn search_hits_and_navigation() {
+        use crate::core::registry::RegVar;
+        let rv = |n: &str, v: &str| RegVar { name: n.into(), value: v.into(), expand: false };
+        let mut app = test_app(Page::Env);
+        app.data.settings.sensitive_fields_enabled = true;
+        app.snap = Snapshot {
+            system: vec![rv("PATH", r"D:\sys"), rv("JAVA_HOME", r"C:\jdk")],
+            user: vec![
+                rv("NPM_CONFIG", "pnpm"),
+                rv("API_TOKEN", "abcdefgh-secret"),
+                rv("Path", r"C:\a;C:\pnpm;C:\b"),
+            ],
+        };
+        app.query = "pnpm".into();
+        app.sync_search();
+        assert_eq!(
+            app.search_hits,
+            vec![SearchHit::Var { scope: Scope::User, name: "NPM_CONFIG".into() }]
+        );
+        assert_eq!(
+            app.search_pending_scroll,
+            Some(SearchHit::Var { scope: Scope::User, name: "NPM_CONFIG".into() })
+        );
+
+        // 遮挡的敏感值不参与匹配，展开后才匹配完整值
+        app.query = "secret".into();
+        app.sync_search();
+        assert!(app.search_hits.is_empty());
+        app.show_full.insert((Scope::User, "API_TOKEN".into()));
+        app.sync_search();
+        assert_eq!(app.search_hits.len(), 1);
+
+        // Path 页：每个匹配的路径项算一跳，循环导航
+        app.page = Page::Path;
+        app.query = "c:".into();
+        app.sync_search();
+        let hits: Vec<_> = app.search_hits.clone();
+        assert!(hits.iter().all(|h| matches!(h, SearchHit::PathItem { scope: Scope::User, index: _, .. })));
+        assert_eq!(hits.len(), 3);
+        app.search_hit = 0;
+        app.step_search(-1);
+        assert_eq!(app.search_hit, 2);
+        app.step_search(1);
+        assert_eq!(app.search_hit, 0);
+
+        app.query.clear();
+        app.sync_search();
+        assert!(app.search_hits.is_empty());
     }
 
     #[test]

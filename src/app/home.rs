@@ -536,15 +536,35 @@ impl RsenvApp {
         let mut acts: Vec<PathRowAct> = Vec::new();
         let query = self.query.clone();
         let hl = t.warning.alpha(0.35);
+        let current = self.current_search_hit();
+        let active_row = match &current {
+            Some(logic::SearchHit::PathItem { scope, name, index })
+                if *scope == key.0 && name.eq_ignore_ascii_case(&key.1) =>
+            {
+                Some(*index)
+            }
+            _ => None,
+        };
+        let scroll_to = active_row.and_then(|row| {
+            let hit = logic::SearchHit::PathItem { scope: key.0, name: key.1.clone(), index: row };
+            self.take_pending_scroll(&hit).then_some(row)
+        });
         if let Some(items) = self.path_edits.get_mut(key) {
             let cache = &self.path_cache;
-            ui.list(n)
+            let list = ui
+                .list(n)
                 .row_height(42)
                 .h(((n as f32) * 42.0 + 4.0).min(440.0))
                 .bordered()
                 .rounded_md()
                 .show(|ui, i| {
-                    ui.row().w_fill().h_fill().gap(6).px(8).items_center().children(|ui| {
+                    let row = ui.row().w_fill().h_fill().gap(6).px(8).items_center();
+                    let row = if active_row == Some(i) {
+                        row.bg(t.accent.alpha(0.10)).rounded(t.radius)
+                    } else {
+                        row
+                    };
+                    row.children(|ui| {
                         let raw = items[i].clone();
                         let kind = if raw.trim().is_empty() {
                             PathKind::Missing
@@ -605,6 +625,10 @@ impl RsenvApp {
                         }
                     });
                 });
+            if let Some(index) = scroll_to {
+                ui.scroll_to_row(&list, index);
+                ui.scroll_into_view(&list);
+            }
         }
         for a in acts {
             match a {
@@ -787,9 +811,15 @@ impl RsenvApp {
             Scope::User => "user",
         };
         let q = self.query.clone();
+        let show_full = &self.show_full;
         let vars: Vec<VarView> = logic::merged_vars(snap, data, scope)
             .into_iter()
-            .filter(|v| !v.name.eq_ignore_ascii_case("path") && logic::matches(v, &q))
+            .filter(|v| !v.name.eq_ignore_ascii_case("path"))
+            .filter(|v| {
+                let masked = data.settings.is_sensitive(&v.name)
+                    && !show_full.contains(&(v.scope, v.name.clone()));
+                logic::matches_visible(v, &q, masked)
+            })
             .collect();
         let expanded = data.ui.panels.iter().any(|k| k == key);
         let t = ui.theme();
@@ -864,7 +894,7 @@ impl RsenvApp {
                             }
                         });
                     } else {
-                        self.var_table(ui, &vars);
+                        self.var_table(ui, &vars, scope);
                     }
                 });
             });
@@ -873,7 +903,7 @@ impl RsenvApp {
         }
     }
 
-    fn var_table(&mut self, ui: &mut Ui<'_>, vars: &[VarView]) {
+    fn var_table(&mut self, ui: &mut Ui<'_>, vars: &[VarView], scope: Scope) {
         let cols = [
             TableColumn::new(crate::t!("home-col-name")).w(240),
             TableColumn::new(crate::t!("home-col-value")),
@@ -883,8 +913,26 @@ impl RsenvApp {
         let settings = self.data.settings.clone();
         let show_full = self.show_full.clone();
         let q = self.query.clone();
+        let search_active = !q.is_empty();
+        let current = self.current_search_hit();
+        let hit_row = current.as_ref().and_then(|h| match h {
+            logic::SearchHit::Var { scope: s, name } if *s == scope => {
+                vars.iter().position(|v| v.name.eq_ignore_ascii_case(name))
+            }
+            _ => None,
+        });
+        let mut selected = if search_active {
+            hit_row
+        } else {
+            self.table_selected
+                .get(&scope)
+                .copied()
+                .flatten()
+                .filter(|&r| r < vars.len())
+        };
         let mut acts: Vec<(usize, CardAct)> = Vec::new();
         ui.table(&cols, vars.len())
+            .selected(&mut selected)
             .row_height(34)
             .h(h)
             .show(|row, i| {
@@ -942,6 +990,26 @@ impl RsenvApp {
                     });
                 });
             });
+        if search_active {
+            // 点击到另一命中行时同步当前命中；否则下一帧恢复为当前命中行
+            if let Some(row) = selected
+                && Some(row) != hit_row
+                && let Some(v) = vars.get(row)
+                && let Some(idx) = self.search_hits.iter().position(|h| {
+                    matches!(h, logic::SearchHit::Var { scope: s, name }
+                        if *s == v.scope && name.eq_ignore_ascii_case(&v.name))
+                })
+            {
+                self.search_hit = idx;
+            }
+            if hit_row.is_some()
+                && let Some(hit) = current
+            {
+                self.take_pending_scroll(&hit);
+            }
+        } else {
+            self.table_selected.insert(scope, selected);
+        }
         for (i, a) in acts {
             if let Some(v) = vars.get(i) {
                 self.handle_card_act(ui, a, v);
@@ -952,6 +1020,9 @@ impl RsenvApp {
     fn var_card(&mut self, ui: &mut Ui<'_>, v: &VarView) {
         let t = ui.theme();
         let q = self.query.clone();
+        let hit = logic::SearchHit::Var { scope: v.scope, name: v.name.clone() };
+        let is_current = !q.is_empty() && self.current_search_hit().as_ref() == Some(&hit);
+        let scroll_here = is_current && self.take_pending_scroll(&hit);
         let sensitive = self.data.settings.is_sensitive(&v.name);
         let shown = self.show_full.contains(&(v.scope, v.name.clone()));
         let masked = sensitive && !shown;
@@ -966,8 +1037,8 @@ impl RsenvApp {
             .w_fill()
             .p(12)
             .gap(6)
-            .bg(t.background)
-            .border(1, t.border)
+            .bg(if is_current { t.accent.alpha(0.08) } else { t.background })
+            .border(1, if is_current { t.accent } else { t.border })
             .rounded(t.radius_lg)
             .opacity(if v.disabled { 0.7 } else { 1.0 })
             .children_with_response(|ui| {
@@ -995,6 +1066,9 @@ impl RsenvApp {
                 }
                 drop(value_el);
             });
+        if scroll_here {
+            ui.scroll_into_view(&resp);
+        }
         ui.context_menu(&resp).children(|ui| {
             if ui
                 .menu_item(crate::t!("home-copy-key"))

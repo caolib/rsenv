@@ -61,11 +61,33 @@ pub fn merged_vars(snap: &Snapshot, data: &AppData, scope: Scope) -> Vec<VarView
 }
 
 pub fn matches(v: &VarView, query: &str) -> bool {
+    matches_text(&v.name, &v.value, query)
+}
+
+/// 大小写不敏感地判断名称或值是否包含 query。
+pub fn matches_text(name: &str, value: &str, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
     let q = query.to_lowercase();
-    v.name.to_lowercase().contains(&q) || v.value.to_lowercase().contains(&q)
+    name.to_lowercase().contains(&q) || value.to_lowercase().contains(&q)
+}
+
+/// 敏感值遮挡时只按遮挡后的显示文本匹配，展开显示后才匹配完整值。
+pub fn matches_visible(v: &VarView, query: &str, masked: bool) -> bool {
+    if !masked {
+        return matches(v, query);
+    }
+    matches_text(&v.name, &mask_value(&v.value), query)
+}
+
+/// 搜索导航的一个跳转点。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchHit {
+    /// 环境变量页的一个变量（名称和值都命中时仍只算一个）。
+    Var { scope: Scope, name: String },
+    /// Path 页某个 PATH 变量中的一项。
+    PathItem { scope: Scope, name: String, index: usize },
 }
 
 /// 大小写不敏感地找出 `query` 在 `text` 中的所有不重叠命中（字节区间）。
@@ -382,6 +404,22 @@ mod tests {
             names,
             vec![("A".into(), false), ("b".into(), false), ("Z".into(), true), ("x".into(), true)]
         );
+    }
+
+    #[test]
+    fn visible_match_respects_mask() {
+        let v = VarView {
+            scope: Scope::User,
+            name: "API_TOKEN".into(),
+            value: "abcdefghijkl-secret".into(),
+            disabled: false,
+            disabled_at: 0,
+            is_path: false,
+        };
+        assert!(!matches_visible(&v, "secret", true));
+        assert!(matches_visible(&v, "secret", false));
+        assert!(matches_visible(&v, "abcdef", true));
+        assert!(matches_visible(&v, "token", true));
     }
 
     #[test]
